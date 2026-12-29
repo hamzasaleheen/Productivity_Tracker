@@ -90,7 +90,7 @@ A clock app where **timers feed stopwatches that never reset on their own**.
 
 ## Running it
 
-**Live app:** https://hamzasaleheen.github.io/Linked-clock/ (served by GitHub
+**Live app:** https://hamzasaleheen.github.io/Productivity_Tracker/ (served by GitHub
 Pages from the `main` branch).
 
 It's a static web app — no build step. To run it locally, serve this folder
