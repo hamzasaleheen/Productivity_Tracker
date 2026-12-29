@@ -64,7 +64,7 @@ function setPomodoroLength(t, min) {
 }
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2026.12.30';
+const APP_VERSION = '2026.12.30b';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -752,7 +752,8 @@ function barChart(items, { markerLabel } = {}) {
         class: `chart-col${i.current ? ' current' : ''}`,
         tabindex: '0',
         'data-tip': i.tip,
-        'aria-label': i.tip.replace(/\n/g, ', '),
+        'aria-label': i.tip.replace(/\n/g, ', ') + (i.period ? ' — open details' : ''),
+        ...(i.period ? { 'data-period': `${i.period.kind}:${i.period.key}`, role: 'button' } : {}),
       },
         el('div', { class: 'chart-bar', style: `height:${pct(i.value)}` }),
         i.marker ? el('div', { class: 'chart-mark', style: `bottom:${pct(i.marker)}` }) : null
@@ -777,6 +778,9 @@ function barChart(items, { markerLabel } = {}) {
 // One shared tooltip for every chart (hover, keyboard focus, or tap).
 const chartTip = $('#chart-tip');
 function showTip(col) {
+  // Inside a dialog the tip must live in the dialog to sit above it.
+  const host = col.closest('dialog') || document.body;
+  if (chartTip.parentElement !== host) host.append(chartTip);
   const [first, ...rest] = col.dataset.tip.split('\n');
   chartTip.replaceChildren(el('strong', { text: first }), ...rest.map((line) => el('div', { text: line })));
   chartTip.hidden = false;
@@ -813,7 +817,7 @@ function renderDashboard(now = Date.now()) {
     const c = state.commitments[k];
     const lines = [fmtDayLong(k), `Locked in: ${fmtHM(dayWork(k))}`];
     if (c) lines.push(`Commitment: ${fmtHM(c)} — ${{ met: 'met', missed: 'missed', pending: 'in progress' }[commitmentResult(k, today)]}`);
-    return { label: fmtDay(k, { month: 'numeric', day: 'numeric' }), value: dayWork(k), marker: c, current: k === today, tip: lines.join('\n') };
+    return { label: fmtDay(k, { month: 'numeric', day: 'numeric' }), value: dayWork(k), marker: c, current: k === today, tip: lines.join('\n') + '\nClick for details', period: { kind: 'day', key: k } };
   }), { markerLabel: 'Commitment' }));
   const tableDays = [...new Set([...dayKeys, ...Object.keys(state.commitments)])].sort().reverse();
   $('#day-table').replaceChildren(...table(
@@ -839,7 +843,7 @@ function renderDashboard(now = Date.now()) {
   const last12w = Array.from({ length: 12 }, (_, i) => addDays(curWeek, (i - 11) * 7));
   $('#week-chart').replaceChildren(...barChart(last12w.map((k) => {
     const w = weeks.find((x) => x.key === k);
-    return { label: fmtDay(k, { month: 'numeric', day: 'numeric' }), value: w?.total || 0, current: k === curWeek, tip: `Week of ${fmtWeek(k)}\nLocked in: ${fmtHM(w?.total || 0)}\nDays studied: ${w?.days || 0}` };
+    return { label: fmtDay(k, { month: 'numeric', day: 'numeric' }), value: w?.total || 0, current: k === curWeek, tip: `Week of ${fmtWeek(k)}\nLocked in: ${fmtHM(w?.total || 0)}\nDays studied: ${w?.days || 0}\nClick for details`, period: { kind: 'week', key: k } };
   })));
   $('#week-table').replaceChildren(...table(
     ['Week', 'Locked in', 'Days studied', 'Avg per study day'],
@@ -853,7 +857,7 @@ function renderDashboard(now = Date.now()) {
   const last12m = Array.from({ length: 12 }, (_, i) => { const d = keyToDate(today); return dayKey(new Date(d.getFullYear(), d.getMonth() - 11 + i, 1).getTime()).slice(0, 7); });
   $('#month-chart').replaceChildren(...barChart(last12m.map((k) => {
     const m = months.find((x) => x.key === k);
-    return { label: keyToDate(`${k}-01`).toLocaleDateString(undefined, { month: 'short' }), value: m?.total || 0, current: k === curMonth, tip: `${fmtMonth(k)}\nLocked in: ${fmtHM(m?.total || 0)}\nDays studied: ${m?.days || 0}` };
+    return { label: keyToDate(`${k}-01`).toLocaleDateString(undefined, { month: 'short' }), value: m?.total || 0, current: k === curMonth, tip: `${fmtMonth(k)}\nLocked in: ${fmtHM(m?.total || 0)}\nDays studied: ${m?.days || 0}\nClick for details`, period: { kind: 'month', key: k } };
   })));
   $('#month-table').replaceChildren(...table(
     ['Month', 'Locked in', 'Days studied', 'Avg per study day'],
@@ -907,6 +911,7 @@ function renderDashboard(now = Date.now()) {
 
   renderHeatmap(today);
   renderFocusStats();
+  renderPeriod(); // keep an open breakdown up to date
 
   for (const w of document.querySelectorAll('[data-scroll]')) w.scrollTop = scroll[w.dataset.scroll] || 0;
   updateToday(now);
@@ -947,7 +952,9 @@ function renderHeatmap(today) {
       cells.push(el('div', {
         class: `hm-cell l${heatLevel(work)}${result === 'met' ? ' met' : ''}${k === today ? ' today' : ''}`,
         tabindex: '0',
-        'data-tip': lines.join('\n'),
+        'data-tip': lines.join('\n') + '\nClick for details',
+        'data-period': `day:${k}`,
+        role: 'button',
         'aria-label': lines.join(', '),
       }));
     }
@@ -992,9 +999,9 @@ const avgFocus = (list) => {
 };
 const fmtFocus = (v) => (v == null ? '—' : `${v.toFixed(1)} / 10 ${focusLevel(v)[1]}`);
 
-function placeStats(field = 'place') {
+function placeStats(field = 'place', list = state.sessions) {
   const map = new Map();
-  for (const x of state.sessions) {
+  for (const x of list) {
     if (!x[field]) continue;
     const key = x[field].toLowerCase();
     const cur = map.get(key) || { name: x[field], list: [] };
@@ -1049,6 +1056,132 @@ function renderFocusStats() {
     ])
   ));
 }
+
+// ---------------------------------------------------------------------------
+// Period drill-down: click a day, week or month bar for its full breakdown.
+
+const periodDialog = $('#period-dialog');
+let openPeriod_ = null;
+
+function periodDays(kind, key) {
+  if (kind === 'day') return [key];
+  if (kind === 'week') return Array.from({ length: 7 }, (_, i) => addDays(key, i));
+  const days = [];
+  for (let k = `${key}-01`; monthKey(k) === key; k = addDays(k, 1)) days.push(k);
+  return days;
+}
+
+function shiftPeriod(kind, key, n) {
+  if (kind === 'day') return addDays(key, n);
+  if (kind === 'week') return addDays(key, 7 * n);
+  const [y, m] = key.split('-').map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function openPeriod(kind, key) {
+  openPeriod_ = { kind, key };
+  hideTip();
+  renderPeriod();
+  if (!periodDialog.open) periodDialog.showModal();
+  periodDialog.querySelector('.period-head')?.scrollIntoView({ block: 'nearest' });
+}
+
+function renderPeriod() {
+  if (!openPeriod_) return;
+  const { kind, key } = openPeriod_;
+  const today = dayKey(Date.now());
+  const days = periodDays(kind, key);
+  const sofar = days.filter((k) => k <= today);
+  const daySet = new Set(days);
+  const work = days.reduce((a, k) => a + dayWork(k), 0);
+  const studied = sofar.filter((k) => dayWork(k) > 0);
+  const sessions = state.sessions.filter((x) => daySet.has(dayKey(x.end))).sort((a, b) => b.end - a.end);
+  const subjects = placeStats('subject', sessions).sort((a, b) => b.work - a.work);
+  const places = placeStats('place', sessions).sort((a, b) => b.work - a.work);
+  const distractions = days.reduce((a, k) => a + (state.distractions[k] || 0), 0);
+  const committed = sofar.filter((k) => state.commitments[k]);
+  const met = committed.filter((k) => commitmentResult(k, today) === 'met');
+
+  $('#period-title').textContent = kind === 'day' ? fmtDayLong(key) : kind === 'week' ? `Week of ${fmtWeek(key)}` : fmtMonth(key);
+  $('#period-sub').textContent = kind === 'day'
+    ? (key === today ? 'Today' : key > today ? 'Upcoming' : '')
+    : `${plural(studied.length, 'day')} studied of ${sofar.length}${sofar.length < days.length ? ' so far' : ''}`;
+  $('#period-next').disabled = shiftPeriod(kind, key, 1) > (kind === 'month' ? monthKey(today) : kind === 'week' ? weekKey(today) : today);
+
+  const tiles = [tile('Locked in', fmtHM(work), kind === 'day' ? null : `${fmtHM(studied.length ? work / studied.length : 0)} per study day`)];
+  if (kind === 'day') {
+    const d = state.log[key];
+    tiles.push(tile('Started', d?.firstStart ? fmtTimeOfDay(d.firstStart) : '—', d?.firstStart && startCarriedOver(key) ? 'carried over from the night before' : null));
+    tiles.push(tile('Ended', d?.lastEnd ? fmtTimeOfDay(d.lastEnd) : '—', d?.lastEnd && endCarriedOver(key) ? 'carried on past midnight' : null));
+    const c = state.commitments[key];
+    tiles.push(tile('Commitment', c ? fmtHM(c) : 'Not set', c ? { met: '✓ Met', missed: '✗ Missed', pending: 'In progress' }[commitmentResult(key, today)] : null));
+  } else {
+    const best = studied.reduce((b, k) => (dayWork(k) > dayWork(b || k) || !b ? k : b), null);
+    if (best) tiles.push(tile('Best day', fmtHM(dayWork(best)), fmtDay(best)));
+    tiles.push(tile('Commitments met', committed.length ? `${met.length} of ${committed.length}` : '—', committed.length ? `${Math.round((met.length / committed.length) * 100)}% of days with a commitment` : 'no commitments set'));
+  }
+  tiles.push(tile('Sessions', `${sessions.length}`, sessions.length ? `${fmtHM(sessions.reduce((a, x) => a + x.workMs, 0))} in finished sessions` : null));
+  tiles.push(tile('Average focus', fmtFocus(avgFocus(sessions)), sessions.length ? `${sessions.filter((x) => x.focus).length} rated` : null));
+  if (subjects[0]) tiles.push(tile('Top subject', subjects[0].name, fmtHM(subjects[0].work)));
+  if (places[0]) tiles.push(tile('Top study place', places[0].name, fmtHM(places[0].work)));
+  tiles.push(tile('Distractions', `${distractions}`, 'tapped in focus mode'));
+
+  const blocks = [el('div', { class: 'tiles' }, tiles)];
+  if (kind !== 'day') {
+    blocks.push(el('div', {},
+      el('h4', { text: 'Each day' }),
+      ...barChart(days.map((k) => {
+        const c = state.commitments[k];
+        const lines = [fmtDayLong(k), `Locked in: ${fmtHM(dayWork(k))}`];
+        if (c) lines.push(`Commitment: ${fmtHM(c)} — ${{ met: 'met', missed: 'missed', pending: 'in progress' }[commitmentResult(k, today)]}`);
+        return {
+          label: kind === 'week' ? fmtDay(k, { weekday: 'short' }) : fmtDay(k, { day: 'numeric' }),
+          value: dayWork(k), marker: c, current: k === today,
+          tip: lines.join('\n') + (k <= today ? '\nClick for details' : ''),
+          period: k <= today ? { kind: 'day', key: k } : null,
+        };
+      }), { markerLabel: 'Commitment' })
+    ));
+    if (committed.length) {
+      blocks.push(el('div', {},
+        el('h4', { text: 'Commitments' }),
+        el('div', { class: 'table-wrap' }, el('table', {}, ...table(['Day', 'Committed', 'Locked in', 'Result'],
+          committed.slice().reverse().map((k) => [fmtDay(k), fmtHM(state.commitments[k]), fmtHM(dayWork(k)), resultCell(commitmentResult(k, today))]))))
+      ));
+    }
+  }
+  const statTable = (title, head, rows) => rows.length
+    ? el('div', {}, el('h4', { text: title }), el('div', { class: 'table-wrap' }, el('table', {}, ...table(head, rows))))
+    : null;
+  blocks.push(statTable('Subjects', ['Subject', 'Sessions', 'Work time', 'Avg focus'], subjects.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])));
+  blocks.push(statTable('Study places', ['Place', 'Sessions', 'Work time', 'Avg focus'], places.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])));
+  blocks.push(statTable('Sessions', ['Finished', 'Timer', 'Subject', 'Work', 'Focus', 'Place'], sessions.map((x) => [
+    kind === 'day' ? fmtTimeOfDay(x.end) : `${fmtDay(dayKey(x.end))}, ${fmtTimeOfDay(x.end)}`,
+    x.timerName, x.subject || '—', fmtHM(x.workMs), x.focus ? focusPill(x.focus) : '—', x.place || '—',
+  ])));
+  if (!work && !sessions.length) blocks.push(el('p', { class: 'empty-note', text: 'No study time logged in this period.' }));
+  $('#period-body').replaceChildren(...blocks.filter(Boolean));
+}
+
+$('#period-prev').addEventListener('click', () => openPeriod(openPeriod_.kind, shiftPeriod(openPeriod_.kind, openPeriod_.key, -1)));
+$('#period-next').addEventListener('click', () => openPeriod(openPeriod_.kind, shiftPeriod(openPeriod_.kind, openPeriod_.key, 1)));
+$('#period-close').addEventListener('click', () => periodDialog.close());
+periodDialog.addEventListener('close', () => { openPeriod_ = null; hideTip(); document.body.append(chartTip); });
+periodDialog.addEventListener('click', (e) => { if (e.target === periodDialog) periodDialog.close(); }); // backdrop
+
+function periodFromEvent(e) {
+  const col = e.target.closest?.('[data-period]');
+  if (!col) return null;
+  const [kind, key] = col.dataset.period.split(':');
+  return { kind, key };
+}
+document.addEventListener('click', (e) => { const p = periodFromEvent(e); if (p) openPeriod(p.kind, p.key); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const p = periodFromEvent(e);
+  if (p) { e.preventDefault(); e.stopPropagation(); openPeriod(p.kind, p.key); }
+}, true);
 
 function resultCell(r) {
   if (!r) return '—';

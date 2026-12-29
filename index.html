@@ -285,6 +285,21 @@
   </dialog>
 
   <!-- End-of-session check-in -->
+  <dialog id="period-dialog" class="wide" aria-labelledby="period-title">
+    <div class="period">
+      <div class="period-head">
+        <button type="button" class="btn icon" id="period-prev" aria-label="Previous">‹</button>
+        <div class="period-titles">
+          <h3 id="period-title"></h3>
+          <p class="sub" id="period-sub"></p>
+        </div>
+        <button type="button" class="btn icon" id="period-next" aria-label="Next">›</button>
+        <button type="button" class="btn icon" id="period-close" aria-label="Close">✕</button>
+      </div>
+      <div id="period-body"></div>
+    </div>
+  </dialog>
+
   <dialog id="review-dialog">
     <form method="dialog" id="review-form">
       <h3>Session complete 🎉</h3>

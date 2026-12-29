@@ -67,6 +67,12 @@ A clock app where **timers feed stopwatches that never reset on their own**.
 - **Focus mode** (button under the clock, or press **F**): a full-screen view
   of just the running timer, today's progress and a **Got distracted** button
   that counts distractions.
+- **Drill into any period:** click (or tap, or press Enter on) a bar in the
+  Days, Weeks or Months chart — or a square in the calendar — for that
+  period's full breakdown: lock-in time, start/end, commitments, sessions,
+  average focus, subjects, study places and distractions, with ‹ › to step
+  to the previous or next period. Week and month views chart each day, and
+  clicking a day opens it.
 - **Calendar heatmap:** up to a year of days as colored squares (darker =
   more hours), with commitment-met days outlined.
 - **Look & feel:** background themes (Aurora, Sunset, Ocean, Forest, Plain,

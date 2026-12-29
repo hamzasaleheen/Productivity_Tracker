@@ -429,6 +429,21 @@ select {
 /* Extra study only has a ringtone to set */
 #timer-form.extra-mode > :is(.field, .summary, .hint):not(.ringtone-field) { display: none !important; }
 
+/* Period drill-down (click a bar) */
+.chart-col[data-period], .hm-cell[data-period] { cursor: pointer; }
+dialog.wide { width: min(760px, calc(100vw - 24px)); }
+.period { display: grid; grid-template-columns: minmax(0, 1fr); }
+.period-head { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; padding: 14px 20px 10px; background: var(--surface); z-index: 2; border-bottom: 1px solid var(--border); }
+.period-titles { flex: 1; text-align: center; min-width: 0; }
+.period-titles h3 { font-size: 1.15rem; }
+.period-titles .sub { margin: 2px 0 0; }
+.btn.icon { min-width: 38px; padding: 6px 10px; font-size: 1.1rem; line-height: 1; }
+#period-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px 20px 20px; }
+#period-body > * { min-width: 0; }
+@media (max-width: 520px) { .period-head { padding: 12px 14px 10px; } #period-body { padding: 14px; } .period-titles h3 { font-size: 1rem; } }
+#period-body h4 { margin: 0 0 8px; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+#period-body .table-wrap { max-height: 260px; }
+
 /* Calendar heatmap */
 /* rtl on the scroller makes it start scrolled to the newest weeks on narrow screens */
 .heatmap-wrap { overflow-x: auto; padding-bottom: 4px; direction: rtl; }
