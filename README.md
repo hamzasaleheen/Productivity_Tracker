@@ -52,6 +52,10 @@ A clock app where **timers feed stopwatches that never reset on their own**.
   one-tap **25m / 50m / 90m** lengths (or *Custom* for any length, breaks and
   rounds). It can't be deleted, and like every timer its work time counts
   toward the lock-in totals.
+- **Finish early:** every running or paused timer has a **Finish** button
+  (also in focus mode) that ends it where it stands. The time it ran stays
+  counted, and you get the usual ending — ringtone, alert and the
+  end-of-session check-in — then the timer is ready again.
 - **Extra study:** a count-up timer right below your timers for when you
   want to keep going for an open-ended amount of time. Start and stop it like
   a stopwatch; everything it counts adds to the lock-in totals and to all your

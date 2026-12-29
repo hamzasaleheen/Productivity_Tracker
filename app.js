@@ -64,7 +64,7 @@ function setPomodoroLength(t, min) {
 }
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2026.12.31';
+const APP_VERSION = '2026.12.31b';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -316,7 +316,20 @@ function finishExtra(t) {
   if (ms < 1000) return;
   // Same ending as a regular timer (ringtone, toast, notification, glow,
   // check-in), once the card has been redrawn after the reset.
-  setTimeout(() => announceFinished(t, ms), 0);
+  setTimeout(() => announceFinished(t, { workMs: ms }), 0);
+}
+
+/**
+ * End a timer early, wherever it stands: the time it ran stays counted, it
+ * goes back to ready, and you get the usual ending and check-in.
+ */
+function finishTimer(t) {
+  if (isExtra(t)) return resetTimer(t);
+  settle(t);
+  const workMs = t.creditedWorkMs;
+  const restMs = t.creditedRestMs;
+  resetRun(t);
+  if (workMs + restMs >= 1000) setTimeout(() => announceFinished(t, { workMs, restMs, early: true }), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -461,6 +474,9 @@ function timerCard(t) {
         disabled: t.status === 'idle',
         text: 'Reset',
       }),
+      t.status === 'running' || t.status === 'paused'
+        ? el('button', { class: 'btn finish', onclick: () => act(t, finishTimer), title: 'End now and log the time so far', text: 'Finish' })
+        : null,
       el('button', { class: 'btn', onclick: () => openTimerDialog(t), text: t.builtin ? 'Custom' : 'Edit' }),
       t.builtin ? null : el('button', { class: 'btn danger', onclick: () => deleteTimer(t), text: 'Delete' })
     )
@@ -2039,14 +2055,15 @@ function toast(message, { ms = 8000, onClose } = {}) {
   setTimeout(() => node.remove(), ms);
 }
 
-function announceFinished(t, workMs = t.reps * t.workMs) {
+function announceFinished(t, { workMs = t.reps * t.workMs, restMs = (t.reps - 1) * t.restMs, early = false } = {}) {
   const names = (ids) => ids.map(findStopwatch).filter(Boolean).map((w) => w.name).join(', ');
   const work = names(t.stopwatchIds);
   const rest = names(t.restStopwatchIds);
-  let msg = `"${t.name}" finished`;
+  let msg = `"${t.name}" finished${early ? ' early' : ''}`;
   if (isExtra(t)) msg += ` — +${fmtDuration(workMs)} on the lock-in totals${work ? ` and ${work}` : ''}`;
   else if (work) msg += ` — +${fmtDuration(workMs)} on ${work}`;
-  if (rest && t.restMs) msg += `; +${fmtDuration((t.reps - 1) * t.restMs)} rest on ${rest}`;
+  else msg += ` — +${fmtDuration(workMs)} locked in`;
+  if (rest && t.restMs && restMs > 0) msg += `; +${fmtDuration(restMs)} rest on ${rest}`;
   // The ringtone was normally booked ahead on the audio clock; play it now only if not.
   const b = booked.get(t.id);
   let stop;
@@ -2231,6 +2248,9 @@ function renderFocusMode() {
           ? el('button', { class: 'btn', text: 'Pause', onclick: () => act(t, pauseTimer) })
           : el('button', { class: 'btn go', text: t.status === 'paused' ? 'Resume' : t.status === 'done' ? 'Restart' : 'Start', onclick: () => act(t, startTimer) }),
         el('button', { class: 'btn', text: isExtra(t) ? 'Finish' : 'Reset', disabled: t.status === 'idle', onclick: () => act(t, resetTimer) }),
+        !isExtra(t) && (t.status === 'running' || t.status === 'paused')
+          ? el('button', { class: 'btn finish', text: 'Finish', onclick: () => act(t, finishTimer) })
+          : null,
         state.timers.length > 1 ? el('button', { class: 'btn', text: 'Switch timer', onclick: () => {
           const i = state.timers.indexOf(t);
           lastTimerId = state.timers[(i + 1) % state.timers.length].id;

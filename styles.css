@@ -444,6 +444,9 @@ dialog.wide { width: min(760px, calc(100vw - 24px)); }
 #period-body h4 { margin: 0 0 8px; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 #period-body .table-wrap { max-height: 260px; }
 
+/* Finish: end a timer early and log it */
+.btn.finish { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }
+
 /* Calendar heatmap */
 /* rtl on the scroller makes it start scrolled to the newest weeks on narrow screens */
 .heatmap-wrap { overflow-x: auto; padding-bottom: 4px; direction: rtl; }
