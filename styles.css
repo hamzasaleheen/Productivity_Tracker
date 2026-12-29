@@ -405,14 +405,14 @@ select {
 .focus-choices input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Built-in Pomodoro timer */
-#pomodoro-slot:empty { display: none; }
-#pomodoro-slot { margin-bottom: 12px; }
+/* The slots dissolve so their cards share the stack's even 12px gap. */
+.timer-stack > div { display: contents; }
+.timer-stack + .empty { margin-top: 12px; }
 .pomo-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
 .pomo-presets .btn { min-width: 64px; }
 .pomo-presets .btn.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
 /* Extra study stopwatch */
-#extra-slot { margin-top: 12px; }
 .card.extra { border-color: color-mix(in srgb, var(--running) 45%, var(--border)); }
 .card.extra.running { box-shadow: 0 0 0 1px color-mix(in srgb, var(--running) 40%, transparent); }
 .card.extra .big-time { color: var(--running); }

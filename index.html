@@ -42,10 +42,13 @@
         <h2>Timers</h2>
         <button class="btn primary" id="add-timer">+ New timer</button>
       </div>
-      <div class="list" id="pomodoro-slot"></div>
-      <div class="list" id="timer-list"></div>
+      <!-- One stack so every timer card, Extra study included, is evenly spaced. -->
+      <div class="list timer-stack">
+        <div id="pomodoro-slot"></div>
+        <div id="timer-list"></div>
+        <div id="extra-slot"></div>
+      </div>
       <p class="empty" id="timer-empty">Need a different length or intervals? Create your own timer and link it to a stopwatch — every minute it runs is added to that stopwatch's total.</p>
-      <div class="list" id="extra-slot"></div>
     </section>
 
     <section class="panel" id="panel-stopwatches" data-panel="stopwatches">

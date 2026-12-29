@@ -64,7 +64,7 @@ function setPomodoroLength(t, min) {
 }
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2026.12.29b';
+const APP_VERSION = '2026.12.29c';
 
 // ---------------------------------------------------------------------------
 // State & persistence
