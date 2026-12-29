@@ -296,10 +296,14 @@
       <div class="presets" id="subject-chips"></div>
       <fieldset class="field">
         <legend>How focused were you?</legend>
-        <div class="focus-choices">
-          <label><input type="radio" name="focus" value="1"><span><b>😫</b>Distracted</span></label>
-          <label><input type="radio" name="focus" value="2"><span><b>😐</b>Okay</span></label>
-          <label><input type="radio" name="focus" value="3"><span><b>🔥</b>Locked in</span></label>
+        <div class="focus-meter" id="focus-meter">
+          <div class="focus-readout">
+            <span class="focus-emoji" id="focus-emoji" aria-hidden="true"></span>
+            <span class="focus-score"><b id="focus-value"></b><small>/10</small></span>
+            <span class="focus-word" id="focus-word"></span>
+          </div>
+          <input type="range" name="focus" id="focus-slider" min="1" max="10" step="1" value="5" aria-describedby="focus-word">
+          <div class="focus-ends"><span>Distracted</span><span>Locked in</span></div>
         </div>
       </fieldset>
       <label class="field">

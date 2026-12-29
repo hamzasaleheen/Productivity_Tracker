@@ -64,7 +64,7 @@ function setPomodoroLength(t, min) {
 }
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2026.12.29c';
+const APP_VERSION = '2026.12.30';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -144,7 +144,11 @@ function normalize(raw) {
       timerName: String(x.timerName ?? 'Timer').slice(0, 60),
       end: Number(x.end),
       workMs: Math.max(0, Number(x.workMs) || 0),
-      focus: [1, 2, 3].includes(Number(x.focus)) ? Number(x.focus) : null,
+      // Ratings were 1–3 before the 1–10 slider: 1→2, 2→5, 3→9.
+      focus: x.focusScale === 10
+        ? (Number(x.focus) >= 1 && Number(x.focus) <= 10 ? Math.round(Number(x.focus)) : null)
+        : ({ 1: 2, 2: 5, 3: 9 }[Number(x.focus)] ?? null),
+      focusScale: 10,
       place: String(x.place ?? '').trim().slice(0, 40),
       subject: String(x.subject ?? '').trim().slice(0, 60),
     }));
@@ -969,12 +973,24 @@ function renderHeatmap(today) {
 }
 
 // --- Focus ratings and places
-const FOCUS_LABELS = { 1: '😫 Distracted', 2: '😐 Okay', 3: '🔥 Locked in' };
+// 1–10 focus scale: a word, an emoji and a color (red → amber → green → violet).
+const FOCUS_LEVELS = [
+  [1, '😵', 'Totally distracted'], [2, '😫', 'Distracted'], [3, '😩', 'Struggling'],
+  [4, '😕', 'Distractible'], [5, '😐', 'Okay'], [6, '🙂', 'Decent'],
+  [7, '😊', 'Focused'], [8, '😤', 'Dialed in'], [9, '🔥', 'Locked in'], [10, '🚀', 'Fully locked in'],
+];
+const focusLevel = (v) => FOCUS_LEVELS[Math.min(10, Math.max(1, Math.round(v))) - 1];
+function focusColor(v) {
+  // Hue sweeps red (0) to green (135) across 1–9; 10 glows violet.
+  if (v >= 9.5) return 'hsl(275 85% 65%)';
+  return `hsl(${Math.round(((Math.max(1, v) - 1) / 8.5) * 135)} 80% 52%)`;
+}
+const focusPill = (v) => el('span', { class: 'focus-pill', style: `--fc:${focusColor(v)}`, text: `${focusLevel(v)[1]} ${v}/10` });
 const avgFocus = (list) => {
   const rated = list.filter((x) => x.focus);
   return rated.length ? rated.reduce((a, x) => a + x.focus, 0) / rated.length : null;
 };
-const fmtFocus = (v) => (v == null ? '—' : `${v.toFixed(1)} / 3 ${v >= 2.5 ? '🔥' : v >= 1.75 ? '😐' : '😫'}`);
+const fmtFocus = (v) => (v == null ? '—' : `${v.toFixed(1)} / 10 ${focusLevel(v)[1]}`);
 
 function placeStats(field = 'place') {
   const map = new Map();
@@ -1005,10 +1021,10 @@ function renderFocusStats() {
     ...(sessions.length
       ? [
           tile('Average focus', fmtFocus(avgFocus(sessions)), `${rated.length} of ${sessions.length} sessions rated`),
-          tile('Locked-in sessions', `${sessions.filter((x) => x.focus === 3).length}`, 'rated 🔥'),
+          tile('Locked-in sessions', `${sessions.filter((x) => x.focus >= 9).length}`, 'rated 9 or 10'),
           subjects[0] ? tile('Top subject', subjects[0].name, `${fmtHM(subjects[0].work)} over ${plural(subjects[0].sessions, 'session')}`) : null,
           places[0] ? tile('Most-used place', places[0].name, `${fmtHM(places[0].work)} over ${plural(places[0].sessions, 'session')}`) : null,
-          bestPlace ? tile('Best place to focus', bestPlace.name, `average ${bestPlace.focus.toFixed(1)} / 3`) : null,
+          bestPlace ? tile('Best place to focus', bestPlace.name, `average ${bestPlace.focus.toFixed(1)} / 10`) : null,
           tile('Distractions this week', `${weekDistractions}`, 'tapped in focus mode'),
         ].filter(Boolean)
       : [el('p', { class: 'empty-note', text: 'When a timer finishes you\'ll be asked what you studied, how focused you were and where you studied. Your answers show up here.' })])
@@ -1028,7 +1044,7 @@ function renderFocusStats() {
       x.timerName,
       x.subject || '—',
       fmtHM(x.workMs),
-      x.focus ? FOCUS_LABELS[x.focus] : '—',
+      x.focus ? focusPill(x.focus) : '—',
       x.place || '—',
     ])
   ));
@@ -1916,7 +1932,7 @@ function announceFinished(t, workMs = t.reps * t.workMs) {
   }
   document.querySelector(`[data-timer="${CSS.escape(t.id)}"]`)?.classList.add('ringing');
   ringHero();
-  const session = { id: uid(), timerName: t.name, end: Date.now(), workMs, focus: null, place: '', subject: '' };
+  const session = { id: uid(), timerName: t.name, end: Date.now(), workMs, focus: null, focusScale: 10, place: '', subject: '' };
   state.sessions.push(session);
   saveState();
   queueReview(session);
@@ -1953,10 +1969,31 @@ function queueReview(session) {
   showNextReview();
 }
 
+// Slider visuals: color, emoji and word follow the value.
+const focusSlider = $('#focus-slider');
+function paintFocus() {
+  const v = Number(focusSlider.value);
+  const [, emoji, word] = focusLevel(v);
+  const meter = $('#focus-meter');
+  meter.style.setProperty('--fc', focusColor(v));
+  focusSlider.style.setProperty('--fill', `${((v - 1) / 9) * 100}%`);
+  $('#focus-emoji').textContent = emoji;
+  $('#focus-value').textContent = v;
+  $('#focus-word').textContent = word;
+  focusSlider.setAttribute('aria-valuetext', `${v} out of 10, ${word}`);
+  meter.classList.remove('bump'); void meter.offsetWidth; meter.classList.add('bump');
+  setTimeout(() => meter.classList.remove('bump'), 150);
+}
+focusSlider.addEventListener('input', paintFocus);
+
 function showNextReview() {
   if (reviewing || !reviewQueue.length || document.querySelector('dialog[open]')) return;
   reviewing = reviewQueue.shift();
   reviewForm.reset();
+  // Start from your most recent rating, or the middle.
+  const lastRated = [...state.sessions].sort((a, b) => b.end - a.end).find((x) => x.focus && x.id !== reviewing.id);
+  focusSlider.value = lastRated ? lastRated.focus : 5;
+  paintFocus();
   $('#review-summary').textContent = `${reviewing.timerName} · ${fmtHM(reviewing.workMs)} of work, finished at ${fmtTimeOfDay(reviewing.end)}`;
   // Suggest the subjects and places used most, most recent first on ties.
   const suggest = (field, chipsId) => {
@@ -1982,7 +2019,8 @@ reviewForm.addEventListener('submit', (e) => {
   const x = reviewing && state.sessions.find((s_) => s_.id === reviewing.id);
   if (x) {
     const f = Number(reviewForm.elements.focus.value);
-    x.focus = [1, 2, 3].includes(f) ? f : null;
+    x.focus = f >= 1 && f <= 10 ? Math.round(f) : null;
+    x.focusScale = 10;
     x.place = reviewForm.elements.place.value.trim().slice(0, 40);
     x.subject = reviewForm.elements.subject.value.trim().slice(0, 60);
   }
@@ -2380,7 +2418,7 @@ function tick() {
   if (finished.length || newDay) {
     currentDay = dayKey(now);
     commit();
-    finished.forEach(announceFinished);
+    finished.forEach((t) => announceFinished(t)); // not forEach(fn): its index would become workMs
     if (newDay) maybePromptCommitment(now);
   } else {
     updateLive(now);

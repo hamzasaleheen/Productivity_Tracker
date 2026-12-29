@@ -61,7 +61,7 @@ A clock app where **timers feed stopwatches that never reset on their own**.
   today's commitment, with a "only 25m to go — almost there!" nudge in the last
   half hour and a green ring once you've met it.
 - **Session check-in:** when a timer finishes you're asked what you studied, how focused you
-  were (😫 / 😐 / 🔥) and where you studied (with your usual places one tap
+  were (a color-coded 1–10 slider, 😵 red to 🚀 violet) and where you studied (with your usual places one tap
   away). The dashboard's *Subjects, focus & places* section shows time per subject, average focus, your
   most-used and best-focus places, time per place and every session.
 - **Focus mode** (button under the clock, or press **F**): a full-screen view
