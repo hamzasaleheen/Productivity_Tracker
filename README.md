@@ -52,6 +52,11 @@ A clock app where **timers feed stopwatches that never reset on their own**.
   one-tap **25m / 50m / 90m** lengths (or *Custom* for any length, breaks and
   rounds). It can't be deleted, and like every timer its work time counts
   toward the lock-in totals.
+- **Extra study:** a count-up timer right below your timers for when you
+  want to keep going for an open-ended amount of time. Start and stop it like
+  a stopwatch; everything it counts adds to the lock-in totals and to all your
+  stopwatches. **Finish** ends it like a regular timer — ringtone (pick one
+  with *Ringtone*), alert, and the end-of-session check-in.
 - **Commitment ring:** the big clock sits inside a ring that fills toward
   today's commitment, with a "only 25m to go — almost there!" nudge in the last
   half hour and a green ring once you've met it.

@@ -411,6 +411,16 @@ select {
 .pomo-presets .btn { min-width: 64px; }
 .pomo-presets .btn.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
+/* Extra study stopwatch */
+#extra-slot { margin-top: 12px; }
+.card.extra { border-color: color-mix(in srgb, var(--running) 45%, var(--border)); }
+.card.extra.running { box-shadow: 0 0 0 1px color-mix(in srgb, var(--running) 40%, transparent); }
+.card.extra .big-time { color: var(--running); }
+.card.extra.idle .big-time { color: var(--text); }
+
+/* Extra study only has a ringtone to set */
+#timer-form.extra-mode > :is(.field, .summary, .hint):not(.ringtone-field) { display: none !important; }
+
 /* Calendar heatmap */
 /* rtl on the scroller makes it start scrolled to the newest weeks on narrow screens */
 .heatmap-wrap { overflow-x: auto; padding-bottom: 4px; direction: rtl; }

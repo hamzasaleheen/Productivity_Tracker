@@ -22,6 +22,21 @@ const STORAGE_KEY = 'linked-clock-v1';
 const PRESET_MINUTES = [5, 10, 15, 20, 25, 30, 45, 60];
 const POMODORO_MINUTES = [25, 50, 90];
 
+// "Extra study" is a count-up stopwatch built on the timer machinery: a
+// timer so long it never really ends, linked to every stopwatch.
+const EXTRA_MS = 99 * 3_600_000;
+const isExtra = (t) => t?.builtin === 'extra';
+
+function newExtra(stopwatchIds) {
+  return {
+    id: 'extra', builtin: 'extra', name: 'Extra study',
+    workMs: EXTRA_MS, restMs: 0, reps: 1,
+    stopwatchIds, restStopwatchIds: [], ringtone: DEFAULT_RINGTONE,
+    status: 'idle', elapsedMs: 0, runStartedAt: null, creditedWorkMs: 0, creditedRestMs: 0,
+    createdAt: Date.now(),
+  };
+}
+
 function newPomodoro() {
   return {
     id: 'pomodoro', builtin: 'pomodoro', name: 'Pomodoro',
@@ -49,7 +64,7 @@ function setPomodoroLength(t, min) {
 }
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2026.12.29';
+const APP_VERSION = '2026.12.29b';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -95,12 +110,19 @@ function normalize(raw) {
       creditedWorkMs: Math.max(0, Number(t.creditedWorkMs ?? t.creditedMs) || 0),
       creditedRestMs: Math.max(0, Number(t.creditedRestMs) || 0),
       createdAt: Number(t.createdAt) || Date.now(),
-      ...(t.builtin === 'pomodoro' ? { builtin: 'pomodoro' } : {}),
+      ...(['pomodoro', 'extra'].includes(t.builtin) ? { builtin: t.builtin } : {}),
     }));
   // The built-in Pomodoro timer always exists, once, at the top.
   const pomos = s.timers.filter((t) => t.builtin === 'pomodoro');
-  s.timers = s.timers.filter((t) => t.builtin !== 'pomodoro');
+  const extras = s.timers.filter(isExtra);
+  s.timers = s.timers.filter((t) => !t.builtin);
   s.timers.unshift(pomos[0] || newPomodoro());
+  // Extra study feeds every stopwatch and is open-ended.
+  const extra = extras[0] || newExtra([]);
+  extra.workMs = EXTRA_MS; extra.restMs = 0; extra.reps = 1;
+  extra.stopwatchIds = s.stopwatches.map((w) => w.id);
+  extra.restStopwatchIds = [];
+  s.timers.push(extra);
   for (const t of s.timers) {
     if (t.status === 'running' && !Number.isFinite(t.runStartedAt)) t.status = 'paused';
   }
@@ -280,7 +302,17 @@ function pauseTimer(t) {
 
 function resetTimer(t) {
   settle(t); // time already run stays on the stopwatches
+  if (isExtra(t)) finishExtra(t);
   resetRun(t);
+}
+
+/** Finishing an extra study stretch counts as a session, with the check-in. */
+function finishExtra(t) {
+  const ms = t.creditedWorkMs;
+  if (ms < 1000) return;
+  // Same ending as a regular timer (ringtone, toast, notification, glow,
+  // check-in), once the card has been redrawn after the reset.
+  setTimeout(() => announceFinished(t, ms), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -359,7 +391,27 @@ function renderTimers() {
   $('#pomodoro-slot').replaceChildren(...(pomo ? [timerCard(pomo)] : []));
   const own = state.timers.filter((t) => !t.builtin);
   timerList.replaceChildren(...own.map(timerCard));
+  const extra = state.timers.find(isExtra);
+  $('#extra-slot').replaceChildren(...(extra ? [extraCard(extra)] : []));
   $('#timer-empty').hidden = own.length > 0;
+}
+
+function extraCard(t) {
+  return el('article', { class: `card timer extra ${t.status}`, 'data-timer': t.id },
+    el('div', { class: 'card-top' },
+      el('h3', { class: 'card-name', text: t.name }),
+      el('span', { class: `status-dot ${t.status}`, 'data-status': '' })
+    ),
+    el('div', { class: 'big-time', 'data-remaining': '' }),
+    el('p', { class: 'sub', text: 'Counts up like a stopwatch — for when you want to keep going. Press Finish to end it like a timer. Adds to the lock-in totals and all your stopwatches.' }),
+    el('div', { class: 'actions' },
+      t.status === 'running'
+        ? el('button', { class: 'btn', onclick: () => act(t, pauseTimer), text: 'Stop' })
+        : el('button', { class: 'btn go', onclick: () => act(t, startTimer), text: t.status === 'paused' ? 'Resume' : 'Start' }),
+      el('button', { class: 'btn', onclick: () => act(t, resetTimer), disabled: t.status === 'idle', text: 'Finish' }),
+      el('button', { class: 'btn', onclick: () => openTimerDialog(t), text: 'Ringtone' })
+    )
+  );
 }
 
 function timerCard(t) {
@@ -483,6 +535,13 @@ function updateLive(now = Date.now()) {
   for (const t of state.timers) {
     const card = document.querySelector(`[data-timer="${CSS.escape(t.id)}"]`);
     if (!card) continue;
+    if (isExtra(t)) {
+      $('[data-remaining]', card).textContent = fmtClock(timerElapsed(t, now), { alwaysHours: true });
+      const dot = $('[data-status]', card);
+      dot.className = `status-dot ${t.status}`;
+      dot.textContent = { idle: 'Ready', running: 'Counting', paused: 'Stopped', done: 'Done' }[t.status];
+      continue;
+    }
     const p = phaseAt(t, timerElapsed(t, now));
     const phaseKind = t.status === 'idle' ? 'work' : p.kind;
     card.classList.toggle('work', phaseKind === 'work');
@@ -1156,6 +1215,12 @@ function act(t, fn) {
 }
 
 function commit() {
+  // Keep Extra study linked to every stopwatch, however they were created.
+  const extra = state.timers.find(isExtra);
+  if (extra && extra.stopwatchIds.length !== state.stopwatches.length) {
+    settle(extra);
+    extra.stopwatchIds = state.stopwatches.map((w) => w.id);
+  }
   saveState();
   render();
   updateKeepAlive();
@@ -1191,6 +1256,9 @@ function deleteStopwatch(w) {
 function createStopwatch(name) {
   const w = { id: uid(), name: name.trim() || 'Stopwatch', totalMs: 0, createdAt: Date.now() };
   state.stopwatches.push(w);
+  // Extra study adds to every stopwatch, new ones included (from now on).
+  const extra = state.timers.find(isExtra);
+  if (extra) { settle(extra); extra.stopwatchIds.push(w.id); }
   return w;
 }
 
@@ -1249,7 +1317,8 @@ function updateTimerSummary() {
 function openTimerDialog(t = null) {
   editingTimer = t;
   pendingNewStopwatches = [];
-  $('#timer-dialog-title').textContent = t?.builtin ? 'Custom Pomodoro' : t ? 'Edit timer' : 'New timer';
+  $('#timer-dialog-title').textContent = isExtra(t) ? 'Extra study ringtone' : t?.builtin ? 'Custom Pomodoro' : t ? 'Edit timer' : 'New timer';
+  timerForm.classList.toggle('extra-mode', isExtra(t));
   timerForm.elements.label.value = t ? t.name : '';
   timerForm.elements.label.disabled = !!t?.builtin; // the built-in keeps its name
   writeHms('w', t ? t.workMs : 20 * 60_000);
@@ -1305,6 +1374,12 @@ for (const btn of document.querySelectorAll('[data-quick-add-btn]')) {
 
 timerForm.addEventListener('submit', (e) => {
   e.preventDefault();
+  if (isExtra(editingTimer)) {
+    editingTimer.ringtone = timerForm.elements.ringtone.value || DEFAULT_RINGTONE;
+    timerDialog.close();
+    commit();
+    return;
+  }
   const workMs = readHms('w');
   if (workMs < 1000) {
     const s = timerForm.elements.ws;
@@ -1369,7 +1444,7 @@ function openStopwatchDialog(w = null) {
   const hasRest = (t) => t.restMs > 0 && t.reps > 1;
   box.replaceChildren(
     ...(state.timers.length
-      ? state.timers.map((t) =>
+      ? state.timers.filter((t) => !isExtra(t)).map((t) =>
           el('div', { class: 'row' },
             el('span', { text: t.name }),
             el('div', { class: 'pair' },
@@ -1731,7 +1806,7 @@ function cancelBooked(id) {
 /** (Re)book a running timer's phase cues and final ringtone; cancels them otherwise. */
 async function bookAlarms(t) {
   cancelBooked(t.id);
-  if (t.status !== 'running' || !audioCtx || audioCtx.state !== 'running') return;
+  if (isExtra(t) || t.status !== 'running' || !audioCtx || audioCtx.state !== 'running') return;
   const out = audioCtx.createGain();
   out.connect(audioCtx.destination);
   const entry = { out, cues: new Set(), finish: false };
@@ -1815,12 +1890,13 @@ function toast(message, { ms = 8000, onClose } = {}) {
   setTimeout(() => node.remove(), ms);
 }
 
-function announceFinished(t) {
+function announceFinished(t, workMs = t.reps * t.workMs) {
   const names = (ids) => ids.map(findStopwatch).filter(Boolean).map((w) => w.name).join(', ');
   const work = names(t.stopwatchIds);
   const rest = names(t.restStopwatchIds);
   let msg = `"${t.name}" finished`;
-  if (work) msg += ` — +${fmtDuration(t.reps * t.workMs)} on ${work}`;
+  if (isExtra(t)) msg += ` — +${fmtDuration(workMs)} on the lock-in totals${work ? ` and ${work}` : ''}`;
+  else if (work) msg += ` — +${fmtDuration(workMs)} on ${work}`;
   if (rest && t.restMs) msg += `; +${fmtDuration((t.reps - 1) * t.restMs)} rest on ${rest}`;
   // The ringtone was normally booked ahead on the audio clock; play it now only if not.
   const b = booked.get(t.id);
@@ -1840,7 +1916,7 @@ function announceFinished(t) {
   }
   document.querySelector(`[data-timer="${CSS.escape(t.id)}"]`)?.classList.add('ringing');
   ringHero();
-  const session = { id: uid(), timerName: t.name, end: Date.now(), workMs: t.reps * t.workMs, focus: null, place: '', subject: '' };
+  const session = { id: uid(), timerName: t.name, end: Date.now(), workMs, focus: null, place: '', subject: '' };
   state.sessions.push(session);
   saveState();
   queueReview(session);
@@ -1983,7 +2059,7 @@ function renderFocusMode() {
         t.status === 'running'
           ? el('button', { class: 'btn', text: 'Pause', onclick: () => act(t, pauseTimer) })
           : el('button', { class: 'btn go', text: t.status === 'paused' ? 'Resume' : t.status === 'done' ? 'Restart' : 'Start', onclick: () => act(t, startTimer) }),
-        el('button', { class: 'btn', text: 'Reset', disabled: t.status === 'idle', onclick: () => act(t, resetTimer) }),
+        el('button', { class: 'btn', text: isExtra(t) ? 'Finish' : 'Reset', disabled: t.status === 'idle', onclick: () => act(t, resetTimer) }),
         state.timers.length > 1 ? el('button', { class: 'btn', text: 'Switch timer', onclick: () => {
           const i = state.timers.indexOf(t);
           lastTimerId = state.timers[(i + 1) % state.timers.length].id;
@@ -2008,8 +2084,9 @@ function updateFocusMode(now = Date.now()) {
       focusMode.classList.toggle('work', t.status === 'running' && kind === 'work');
       focusMode.classList.toggle('rest', kind === 'rest');
       $('#focus-name').textContent = t.name;
-      $('#focus-remaining').textContent = t.status === 'idle' ? fmtClock(t.workMs) : fmtRemaining(p.remaining);
-      $('#focus-phase').textContent = t.status === 'done' ? 'Done — nice work!'
+      $('#focus-remaining').textContent = isExtra(t) ? fmtClock(timerElapsed(t, now)) : t.status === 'idle' ? fmtClock(t.workMs) : fmtRemaining(p.remaining);
+      $('#focus-phase').textContent = isExtra(t) ? (t.status === 'running' ? 'Extra study · counting up' : t.status === 'paused' ? 'Extra study · stopped' : 'Extra study')
+        : t.status === 'done' ? 'Done — nice work!'
         : `${kind === 'rest' ? 'Rest' : 'Work'}${isInterval(t) ? ` · round ${t.status === 'idle' ? 1 : p.round} of ${t.reps}` : ''}${t.status === 'paused' ? ' · paused' : ''}`;
     } else {
       $('#focus-name').textContent = '';
@@ -2317,7 +2394,8 @@ function tick() {
   const running = state.timers.find((t) => t.status === 'running');
   if (running) {
     const p = phaseAt(running, timerElapsed(running, now));
-    document.title = `${fmtRemaining(p.remaining)} · ${p.kind === 'rest' ? 'Rest · ' : ''}${running.name}`;
+    if (isExtra(running)) document.title = `+${fmtClock(timerElapsed(running, now))} · Extra study`;
+    else document.title = `${fmtRemaining(p.remaining)} · ${p.kind === 'rest' ? 'Rest · ' : ''}${running.name}`;
   } else {
     document.title = 'Linked Clock';
   }
