@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * Linked Clock
+ * Productivity Tracker
  *
  * Stopwatches hold a lifetime total (totalMs) that only goes back to zero when
  * the user resets it. Timers count down, and every millisecond a timer runs is
@@ -64,7 +64,7 @@ function setPomodoroLength(t, min) {
 }
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2026.12.30b';
+const APP_VERSION = '2026.12.31';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -2473,7 +2473,7 @@ $('#export-btn').addEventListener('click', () => {
   state.timers.forEach((t) => settle(t));
   saveState();
   const blob = new Blob([JSON.stringify({ app: 'linked-clock', version: 2, exportedAt: new Date().toISOString(), ...state }, null, 2)], { type: 'application/json' });
-  const a = el('a', { href: URL.createObjectURL(blob), download: `linked-clock-backup-${new Date().toISOString().slice(0, 10)}.json` });
+  const a = el('a', { href: URL.createObjectURL(blob), download: `productivity-tracker-backup-${new Date().toISOString().slice(0, 10)}.json` });
   document.body.append(a);
   a.click();
   a.remove();
@@ -2493,7 +2493,7 @@ $('#import-file').addEventListener('change', async (e) => {
     commit();
     toast('Backup imported');
   } catch {
-    toast("That file isn't a valid Linked Clock backup");
+    toast("That file isn't a valid Productivity Tracker backup");
   }
 });
 
@@ -2568,7 +2568,7 @@ function tick() {
     if (isExtra(running)) document.title = `+${fmtClock(timerElapsed(running, now))} · Extra study`;
     else document.title = `${fmtRemaining(p.remaining)} · ${p.kind === 'rest' ? 'Rest · ' : ''}${running.name}`;
   } else {
-    document.title = 'Linked Clock';
+    document.title = 'Productivity Tracker';
   }
 }
 

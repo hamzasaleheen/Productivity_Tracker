@@ -1,4 +1,4 @@
-# Linked Clock
+# Productivity Tracker
 
 A clock app where **timers feed stopwatches that never reset on their own**.
 

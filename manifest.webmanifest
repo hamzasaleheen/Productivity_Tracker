@@ -1,6 +1,6 @@
 {
-  "name": "Linked Clock",
-  "short_name": "Linked Clock",
+  "name": "Productivity Tracker",
+  "short_name": "Productivity",
   "description": "Timers that feed never-resetting stopwatches.",
   "start_url": "./",
   "scope": "./",
