@@ -42,8 +42,9 @@
         <h2>Timers</h2>
         <button class="btn primary" id="add-timer">+ New timer</button>
       </div>
+      <div class="list" id="pomodoro-slot"></div>
       <div class="list" id="timer-list"></div>
-      <p class="empty" id="timer-empty">No timers yet. Create one and link it to a stopwatch — every minute it runs is added to that stopwatch's total.</p>
+      <p class="empty" id="timer-empty">Need a different length or intervals? Create your own timer and link it to a stopwatch — every minute it runs is added to that stopwatch's total.</p>
     </section>
 
     <section class="panel" id="panel-stopwatches" data-panel="stopwatches">
@@ -101,8 +102,9 @@
     </div>
 
     <div class="dash-block" data-key="focus">
-      <h3>Focus &amp; places</h3>
+      <h3>Subjects, focus &amp; places</h3>
       <div class="tiles" id="focus-stats"></div>
+      <div class="table-wrap" data-scroll="subjects"><table id="subject-table"></table></div>
       <div class="table-wrap" data-scroll="places"><table id="place-table"></table></div>
       <div class="table-wrap" data-scroll="sessions"><table id="session-table"></table></div>
     </div>
@@ -283,6 +285,11 @@
     <form method="dialog" id="review-form">
       <h3>Session complete 🎉</h3>
       <p class="sub" id="review-summary"></p>
+      <label class="field">
+        <span>What did you study?</span>
+        <input type="text" name="subject" maxlength="60" placeholder="e.g. Calculus, Biology ch. 4, essay" autocomplete="off">
+      </label>
+      <div class="presets" id="subject-chips"></div>
       <fieldset class="field">
         <legend>How focused were you?</legend>
         <div class="focus-choices">

@@ -48,12 +48,16 @@ A clock app where **timers feed stopwatches that never reset on their own**.
     finish time, earliest start and latest finish.
   - History starts from when this feature was added; **Clear dashboard
     history** wipes it without touching timers or stopwatches.
+- **Pomodoro timer:** a built-in timer pinned at the top of *Timers* with
+  one-tap **25m / 50m / 90m** lengths (or *Custom* for any length, breaks and
+  rounds). It can't be deleted, and like every timer its work time counts
+  toward the lock-in totals.
 - **Commitment ring:** the big clock sits inside a ring that fills toward
   today's commitment, with a "only 25m to go — almost there!" nudge in the last
   half hour and a green ring once you've met it.
-- **Session check-in:** when a timer finishes you're asked how focused you
+- **Session check-in:** when a timer finishes you're asked what you studied, how focused you
   were (😫 / 😐 / 🔥) and where you studied (with your usual places one tap
-  away). The dashboard's *Focus & places* section shows average focus, your
+  away). The dashboard's *Subjects, focus & places* section shows time per subject, average focus, your
   most-used and best-focus places, time per place and every session.
 - **Focus mode** (button under the clock, or press **F**): a full-screen view
   of just the running timer, today's progress and a **Got distracted** button

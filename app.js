@@ -20,9 +20,36 @@
 
 const STORAGE_KEY = 'linked-clock-v1';
 const PRESET_MINUTES = [5, 10, 15, 20, 25, 30, 45, 60];
+const POMODORO_MINUTES = [25, 50, 90];
+
+function newPomodoro() {
+  return {
+    id: 'pomodoro', builtin: 'pomodoro', name: 'Pomodoro',
+    workMs: 25 * 60_000, restMs: 0, reps: 1,
+    stopwatchIds: [], restStopwatchIds: [], ringtone: DEFAULT_RINGTONE,
+    status: 'idle', elapsedMs: 0, runStartedAt: null, creditedWorkMs: 0, creditedRestMs: 0,
+    createdAt: Date.now(),
+  };
+}
+
+/** Switch the Pomodoro to a preset length. Time already run stays counted. */
+function setPomodoroLength(t, min) {
+  if (t.workMs === min * 60_000 && t.restMs === 0 && t.reps === 1) return;
+  if (t.status === 'running' || t.status === 'paused') {
+    if (!confirm(`Switch the Pomodoro to ${min} minutes? This restarts the countdown; time already run stays counted.`)) return;
+  }
+  settle(t);
+  cancelBooked(t.id);
+  t.workMs = min * 60_000;
+  t.restMs = 0;
+  t.reps = 1;
+  resetRun(t);
+  lastTimerId = t.id;
+  commit();
+}
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2026.12.26';
+const APP_VERSION = '2026.12.29';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -68,7 +95,12 @@ function normalize(raw) {
       creditedWorkMs: Math.max(0, Number(t.creditedWorkMs ?? t.creditedMs) || 0),
       creditedRestMs: Math.max(0, Number(t.creditedRestMs) || 0),
       createdAt: Number(t.createdAt) || Date.now(),
+      ...(t.builtin === 'pomodoro' ? { builtin: 'pomodoro' } : {}),
     }));
+  // The built-in Pomodoro timer always exists, once, at the top.
+  const pomos = s.timers.filter((t) => t.builtin === 'pomodoro');
+  s.timers = s.timers.filter((t) => t.builtin !== 'pomodoro');
+  s.timers.unshift(pomos[0] || newPomodoro());
   for (const t of s.timers) {
     if (t.status === 'running' && !Number.isFinite(t.runStartedAt)) t.status = 'paused';
   }
@@ -92,6 +124,7 @@ function normalize(raw) {
       workMs: Math.max(0, Number(x.workMs) || 0),
       focus: [1, 2, 3].includes(Number(x.focus)) ? Number(x.focus) : null,
       place: String(x.place ?? '').trim().slice(0, 40),
+      subject: String(x.subject ?? '').trim().slice(0, 60),
     }));
   for (const [k, v] of Object.entries(raw.distractions && typeof raw.distractions === 'object' ? raw.distractions : {})) {
     const n = Math.max(0, Math.floor(Number(v) || 0));
@@ -322,50 +355,60 @@ function render() {
 }
 
 function renderTimers() {
-  timerList.replaceChildren(
-    ...state.timers.map((t) => {
-      const work = t.stopwatchIds.map(findStopwatch).filter(Boolean);
-      const rest = t.restStopwatchIds.map(findStopwatch).filter(Boolean);
-      const primary =
-        t.status === 'running'
-          ? el('button', { class: 'btn', onclick: () => act(t, pauseTimer), text: 'Pause' })
-          : el('button', {
-              class: 'btn go',
-              onclick: () => act(t, startTimer),
-              text: t.status === 'paused' ? 'Resume' : t.status === 'done' ? 'Restart' : 'Start',
-            });
-      return el(
-        'article',
-        { class: `card timer ${t.status}`, 'data-timer': t.id },
-        el('div', { class: 'card-top' },
-          el('h3', { class: 'card-name', text: t.name }),
-          el('span', { class: `status-dot ${t.status}`, 'data-status': '' })
-        ),
-        el('div', { class: 'big-time', 'data-remaining': '' }),
-        isInterval(t) ? el('p', { class: 'phase', 'data-phase': '' }) : null,
-        el('p', { class: 'sub', text: describeTimer(t) }),
-        el('div', { class: 'progress' }, el('span', { 'data-progress': '' })),
-        el('div', { class: 'chips' },
-          // Every timer's work time feeds the built-in lock-in totals.
-          el('span', { class: 'chip', text: '→ Lock-in totals' }),
-          work.map((w) => el('span', { class: 'chip', text: `→ ${w.name}` })),
-          rest.map((w) => el('span', { class: 'chip rest', text: `rest → ${w.name}` }))
-        ),
-        el('div', { class: 'actions' },
-          primary,
-          el('button', {
-            class: 'btn',
-            onclick: () => act(t, resetTimer),
-            disabled: t.status === 'idle',
-            text: 'Reset',
-          }),
-          el('button', { class: 'btn', onclick: () => openTimerDialog(t), text: 'Edit' }),
-          el('button', { class: 'btn danger', onclick: () => deleteTimer(t), text: 'Delete' })
-        )
-      );
-    })
+  const pomo = state.timers.find((t) => t.builtin === 'pomodoro');
+  $('#pomodoro-slot').replaceChildren(...(pomo ? [timerCard(pomo)] : []));
+  const own = state.timers.filter((t) => !t.builtin);
+  timerList.replaceChildren(...own.map(timerCard));
+  $('#timer-empty').hidden = own.length > 0;
+}
+
+function timerCard(t) {
+  const work = t.stopwatchIds.map(findStopwatch).filter(Boolean);
+  const rest = t.restStopwatchIds.map(findStopwatch).filter(Boolean);
+  const primary =
+    t.status === 'running'
+      ? el('button', { class: 'btn', onclick: () => act(t, pauseTimer), text: 'Pause' })
+      : el('button', {
+          class: 'btn go',
+          onclick: () => act(t, startTimer),
+          text: t.status === 'paused' ? 'Resume' : t.status === 'done' ? 'Restart' : 'Start',
+        });
+  return el(
+    'article',
+    { class: `card timer ${t.status}${t.builtin ? ' builtin' : ''}`, 'data-timer': t.id },
+    el('div', { class: 'card-top' },
+      el('h3', { class: 'card-name', text: t.name }),
+      el('span', { class: `status-dot ${t.status}`, 'data-status': '' })
+    ),
+    el('div', { class: 'big-time', 'data-remaining': '' }),
+    t.builtin === 'pomodoro'
+      ? el('div', { class: 'pomo-presets', role: 'group', 'aria-label': 'Pomodoro length' },
+          POMODORO_MINUTES.map((min) => {
+            const active = t.workMs === min * 60_000 && t.reps === 1;
+            return el('button', { class: `btn${active ? ' active' : ''}`, 'aria-pressed': String(active), text: `${min}m`, onclick: () => setPomodoroLength(t, min) });
+          }))
+      : null,
+    isInterval(t) ? el('p', { class: 'phase', 'data-phase': '' }) : null,
+    el('p', { class: 'sub', text: describeTimer(t) }),
+    el('div', { class: 'progress' }, el('span', { 'data-progress': '' })),
+    el('div', { class: 'chips' },
+      // Every timer's work time feeds the built-in lock-in totals.
+      el('span', { class: 'chip', text: '→ Lock-in totals' }),
+      work.map((w) => el('span', { class: 'chip', text: `→ ${w.name}` })),
+      rest.map((w) => el('span', { class: 'chip rest', text: `rest → ${w.name}` }))
+    ),
+    el('div', { class: 'actions' },
+      primary,
+      el('button', {
+        class: 'btn',
+        onclick: () => act(t, resetTimer),
+        disabled: t.status === 'idle',
+        text: 'Reset',
+      }),
+      el('button', { class: 'btn', onclick: () => openTimerDialog(t), text: t.builtin ? 'Custom' : 'Edit' }),
+      t.builtin ? null : el('button', { class: 'btn danger', onclick: () => deleteTimer(t), text: 'Delete' })
+    )
   );
-  $('#timer-empty').hidden = state.timers.length > 0;
 }
 
 function renderStopwatches() {
@@ -438,7 +481,7 @@ function isCounting(w, now) {
 /** Update only the ticking numbers so buttons keep focus between ticks. */
 function updateLive(now = Date.now()) {
   for (const t of state.timers) {
-    const card = timerList.querySelector(`[data-timer="${CSS.escape(t.id)}"]`);
+    const card = document.querySelector(`[data-timer="${CSS.escape(t.id)}"]`);
     if (!card) continue;
     const p = phaseAt(t, timerElapsed(t, now));
     const phaseKind = t.status === 'idle' ? 'work' : p.kind;
@@ -874,12 +917,12 @@ const avgFocus = (list) => {
 };
 const fmtFocus = (v) => (v == null ? '—' : `${v.toFixed(1)} / 3 ${v >= 2.5 ? '🔥' : v >= 1.75 ? '😐' : '😫'}`);
 
-function placeStats() {
+function placeStats(field = 'place') {
   const map = new Map();
   for (const x of state.sessions) {
-    if (!x.place) continue;
-    const key = x.place.toLowerCase();
-    const cur = map.get(key) || { name: x.place, list: [] };
+    if (!x[field]) continue;
+    const key = x[field].toLowerCase();
+    const cur = map.get(key) || { name: x[field], list: [] };
     cur.list.push(x);
     map.set(key, cur);
   }
@@ -894,6 +937,7 @@ function placeStats() {
 function renderFocusStats() {
   const sessions = state.sessions;
   const places = placeStats().sort((a, b) => b.work - a.work);
+  const subjects = placeStats('subject').sort((a, b) => b.work - a.work);
   const rated = sessions.filter((x) => x.focus);
   const weekStart = weekKey(dayKey(Date.now()));
   const weekDistractions = Object.entries(state.distractions).filter(([k]) => k >= weekStart).reduce((a, [, n]) => a + n, 0);
@@ -903,21 +947,27 @@ function renderFocusStats() {
       ? [
           tile('Average focus', fmtFocus(avgFocus(sessions)), `${rated.length} of ${sessions.length} sessions rated`),
           tile('Locked-in sessions', `${sessions.filter((x) => x.focus === 3).length}`, 'rated 🔥'),
+          subjects[0] ? tile('Top subject', subjects[0].name, `${fmtHM(subjects[0].work)} over ${plural(subjects[0].sessions, 'session')}`) : null,
           places[0] ? tile('Most-used place', places[0].name, `${fmtHM(places[0].work)} over ${plural(places[0].sessions, 'session')}`) : null,
           bestPlace ? tile('Best place to focus', bestPlace.name, `average ${bestPlace.focus.toFixed(1)} / 3`) : null,
           tile('Distractions this week', `${weekDistractions}`, 'tapped in focus mode'),
-        ]
-      : [el('p', { class: 'empty-note', text: 'When a timer finishes you\'ll be asked how focused you were and where you studied. Your answers show up here.' })])
+        ].filter(Boolean)
+      : [el('p', { class: 'empty-note', text: 'When a timer finishes you\'ll be asked what you studied, how focused you were and where you studied. Your answers show up here.' })])
   );
+  $('#subject-table').replaceChildren(...table(
+    ['Subject', 'Sessions', 'Work time', 'Avg focus'],
+    subjects.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])
+  ));
   $('#place-table').replaceChildren(...table(
     ['Place', 'Sessions', 'Work time', 'Avg focus'],
     places.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])
   ));
   $('#session-table').replaceChildren(...table(
-    ['Finished', 'Timer', 'Work', 'Focus', 'Place'],
+    ['Finished', 'Timer', 'Subject', 'Work', 'Focus', 'Place'],
     [...sessions].sort((a, b) => b.end - a.end).slice(0, 200).map((x) => [
       `${fmtDay(dayKey(x.end))}, ${fmtTimeOfDay(x.end)}`,
       x.timerName,
+      x.subject || '—',
       fmtHM(x.workMs),
       x.focus ? FOCUS_LABELS[x.focus] : '—',
       x.place || '—',
@@ -998,7 +1048,7 @@ function updateRing(work, c) {
 }
 
 $('#clear-history').addEventListener('click', () => {
-  if (!confirm('Clear all dashboard history (daily, weekly and monthly lock-in time, commitments, focus ratings and places)? Your timers and stopwatches are not affected. This can\'t be undone.')) return;
+  if (!confirm('Clear all dashboard history (daily, weekly and monthly lock-in time, commitments, subjects, focus ratings and places)? Your timers and stopwatches are not affected. This can\'t be undone.')) return;
   state.timers.forEach((t) => settle(t));
   state.log = {};
   state.commitments = {};
@@ -1199,8 +1249,9 @@ function updateTimerSummary() {
 function openTimerDialog(t = null) {
   editingTimer = t;
   pendingNewStopwatches = [];
-  $('#timer-dialog-title').textContent = t ? 'Edit timer' : 'New timer';
+  $('#timer-dialog-title').textContent = t?.builtin ? 'Custom Pomodoro' : t ? 'Edit timer' : 'New timer';
   timerForm.elements.label.value = t ? t.name : '';
+  timerForm.elements.label.disabled = !!t?.builtin; // the built-in keeps its name
   writeHms('w', t ? t.workMs : 20 * 60_000);
   writeHms('r', t ? t.restMs : 0);
   timerForm.elements.reps.value = t ? t.reps : 1;
@@ -1264,7 +1315,7 @@ timerForm.addEventListener('submit', (e) => {
   }
   const reps = readReps();
   const restMs = reps > 1 ? readHms('r') : 0;
-  const name = timerForm.elements.label.value.trim() || 'Timer';
+  const name = editingTimer?.builtin ? editingTimer.name : timerForm.elements.label.value.trim() || 'Timer';
   const workLinks = checkedValues($('#work-links'));
   const restLinks = restMs > 0 ? checkedValues($('#rest-links')) : new Set();
 
@@ -1787,9 +1838,9 @@ function announceFinished(t) {
   if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
     try { new Notification('Timer finished', { body: msg, icon: 'icon.svg', tag: t.id }); } catch {}
   }
-  timerList.querySelector(`[data-timer="${CSS.escape(t.id)}"]`)?.classList.add('ringing');
+  document.querySelector(`[data-timer="${CSS.escape(t.id)}"]`)?.classList.add('ringing');
   ringHero();
-  const session = { id: uid(), timerName: t.name, end: Date.now(), workMs: t.reps * t.workMs, focus: null, place: '' };
+  const session = { id: uid(), timerName: t.name, end: Date.now(), workMs: t.reps * t.workMs, focus: null, place: '', subject: '' };
   state.sessions.push(session);
   saveState();
   queueReview(session);
@@ -1806,7 +1857,7 @@ function ringHero() {
 }
 
 function flashTimerCard(t) {
-  const card = timerList.querySelector(`[data-timer="${CSS.escape(t.id)}"]`);
+  const card = document.querySelector(`[data-timer="${CSS.escape(t.id)}"]`);
   if (!card) return;
   card.classList.remove('phase-flash');
   void card.offsetWidth;
@@ -1831,17 +1882,21 @@ function showNextReview() {
   reviewing = reviewQueue.shift();
   reviewForm.reset();
   $('#review-summary').textContent = `${reviewing.timerName} · ${fmtHM(reviewing.workMs)} of work, finished at ${fmtTimeOfDay(reviewing.end)}`;
-  // Suggest the places used most, most recent first on ties.
-  const counts = new Map();
-  for (const x of [...state.sessions].sort((a, b) => b.end - a.end)) {
-    if (!x.place) continue;
-    const key = x.place.toLowerCase();
-    counts.set(key, { name: counts.get(key)?.name || x.place, n: (counts.get(key)?.n || 0) + 1 });
-  }
-  const top = [...counts.values()].sort((a, b) => b.n - a.n).slice(0, 6);
-  $('#place-chips').replaceChildren(...top.map((p) =>
-    el('button', { type: 'button', class: 'btn', text: p.name, onclick: () => { reviewForm.elements.place.value = p.name; } })
-  ));
+  // Suggest the subjects and places used most, most recent first on ties.
+  const suggest = (field, chipsId) => {
+    const counts = new Map();
+    for (const x of [...state.sessions].sort((a, b) => b.end - a.end)) {
+      if (!x[field]) continue;
+      const key = x[field].toLowerCase();
+      counts.set(key, { name: counts.get(key)?.name || x[field], n: (counts.get(key)?.n || 0) + 1 });
+    }
+    const top = [...counts.values()].sort((a, b) => b.n - a.n).slice(0, 6);
+    $(chipsId).replaceChildren(...top.map((p) =>
+      el('button', { type: 'button', class: 'btn', text: p.name, onclick: () => { reviewForm.elements[field].value = p.name; } })
+    ));
+  };
+  suggest('subject', '#subject-chips');
+  suggest('place', '#place-chips');
   if ($('#focus-mode').hidden === false) exitFocusMode();
   reviewDialog.showModal();
 }
@@ -1853,6 +1908,7 @@ reviewForm.addEventListener('submit', (e) => {
     const f = Number(reviewForm.elements.focus.value);
     x.focus = [1, 2, 3].includes(f) ? f : null;
     x.place = reviewForm.elements.place.value.trim().slice(0, 40);
+    x.subject = reviewForm.elements.subject.value.trim().slice(0, 60);
   }
   reviewDialog.close();
   commit();
