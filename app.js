@@ -64,7 +64,7 @@ function setPomodoroLength(t, min) {
 }
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2026.12.31b';
+const APP_VERSION = '2026.12.31c';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -2620,5 +2620,22 @@ window.addEventListener('pagehide', () => { state.timers.forEach((t) => settle(t
 
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // updateViaCache 'none': always fetch sw.js fresh so new versions are noticed.
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .then((reg) => {
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    })
+    .catch(() => {});
+  // When a new version takes over, reload once so its files are used.
+  // (Skipped while a timer runs; it is picked up on the next open.)
+  if (navigator.serviceWorker.controller) {
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (reloaded || state.timers.some((t) => t.status === 'running')) return;
+      reloaded = true;
+      saveState();
+      location.reload();
+    });
+  }
 }
