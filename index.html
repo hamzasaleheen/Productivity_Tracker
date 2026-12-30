@@ -123,6 +123,8 @@
   </section>
 
   <footer class="app-footer">
+    <button class="link-btn" id="sync-btn">☁ Sync <span class="sync-state" id="sync-state"></span></button>
+    <span aria-hidden="true">·</span>
     <button class="link-btn" id="sounds-btn">Ringtones</button>
     <span aria-hidden="true">·</span>
     <button class="link-btn" id="export-btn">Export backup</button>
@@ -285,6 +287,16 @@
   </dialog>
 
   <!-- End-of-session check-in -->
+  <dialog id="sync-dialog" aria-labelledby="sync-title">
+    <div class="sync">
+      <div class="sync-head">
+        <h3 id="sync-title">☁ Sync across devices</h3>
+        <button type="button" class="btn icon" id="sync-close" aria-label="Close">✕</button>
+      </div>
+      <div id="sync-body"></div>
+    </div>
+  </dialog>
+
   <dialog id="period-dialog" class="wide" aria-labelledby="period-title">
     <div class="period">
       <div class="period-head">

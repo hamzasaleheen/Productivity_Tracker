@@ -64,7 +64,7 @@ function setPomodoroLength(t, min) {
 }
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2026.12.31c';
+const APP_VERSION = '2027.01.01';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -89,6 +89,8 @@ function normalize(raw) {
       name: String(w.name ?? 'Stopwatch'),
       totalMs: Math.max(0, Number(w.totalMs) || 0),
       createdAt: Number(w.createdAt) || Date.now(),
+      updatedAt: Number(w.updatedAt) || 0,
+      resetAt: Number(w.resetAt) || 0,
     }));
   const ids = new Set(s.stopwatches.map((w) => w.id));
   const linkList = (v) => (Array.isArray(v) ? v : []).filter((id) => ids.has(id));
@@ -110,6 +112,7 @@ function normalize(raw) {
       creditedWorkMs: Math.max(0, Number(t.creditedWorkMs ?? t.creditedMs) || 0),
       creditedRestMs: Math.max(0, Number(t.creditedRestMs) || 0),
       createdAt: Number(t.createdAt) || Date.now(),
+      updatedAt: Number(t.updatedAt) || 0,
       ...(['pomodoro', 'extra'].includes(t.builtin) ? { builtin: t.builtin } : {}),
     }));
   // The built-in Pomodoro timer always exists, once, at the top.
@@ -151,10 +154,18 @@ function normalize(raw) {
       focusScale: 10,
       place: String(x.place ?? '').trim().slice(0, 40),
       subject: String(x.subject ?? '').trim().slice(0, 60),
+      editedAt: Number(x.editedAt) || 0,
     }));
   for (const [k, v] of Object.entries(raw.distractions && typeof raw.distractions === 'object' ? raw.distractions : {})) {
     const n = Math.max(0, Math.floor(Number(v) || 0));
     if (isDay(k) && n) s.distractions[k] = n;
+  }
+  // Bookkeeping for syncing between devices.
+  s.modifiedAt = Number(raw.modifiedAt) || 0;
+  s.historyClearedAt = Number(raw.historyClearedAt) || 0;
+  s.deleted = {};
+  for (const [id, at] of Object.entries(raw.deleted && typeof raw.deleted === 'object' ? raw.deleted : {})) {
+    if (Number(at)) s.deleted[id] = Number(at);
   }
   return s;
 }
@@ -166,15 +177,17 @@ function loadState() {
   } catch (err) {
     console.warn('Could not load saved data', err);
   }
-  return emptyState();
+  return normalize({}); // adds the built-in Pomodoro and Extra study timers
 }
 
+let afterSave = () => {}; // set by the sync code
 function saveState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (err) {
     console.warn('Could not save data', err);
   }
+  afterSave();
 }
 
 const uid = () =>
@@ -1278,6 +1291,7 @@ $('#clear-history').addEventListener('click', () => {
   state.commitments = {};
   state.sessions = [];
   state.distractions = {};
+  state.historyClearedAt = Date.now();
   commit();
 });
 
@@ -1379,13 +1393,33 @@ function act(t, fn) {
   commit();
 }
 
+// What counts as an edit to a timer or stopwatch, for "newest edit wins" syncing.
+const timerSig = (t) => JSON.stringify([t.name, t.workMs, t.restMs, t.reps, t.stopwatchIds, t.restStopwatchIds, t.ringtone, t.status, t.elapsedMs, t.runStartedAt]);
+const swSig = (w) => JSON.stringify([w.name, w.resetAt]);
+const lastSig = new Map();
+function stampEdits() {
+  const now = Date.now();
+  for (const t of state.timers) {
+    const sig = timerSig(t);
+    if (lastSig.has(t.id) && lastSig.get(t.id) !== sig) t.updatedAt = now;
+    lastSig.set(t.id, sig);
+  }
+  for (const w of state.stopwatches) {
+    const sig = swSig(w);
+    if (lastSig.has('sw:' + w.id) && lastSig.get('sw:' + w.id) !== sig) w.updatedAt = now;
+    lastSig.set('sw:' + w.id, sig);
+  }
+}
+
 function commit() {
+  state.modifiedAt = Date.now();
   // Keep Extra study linked to every stopwatch, however they were created.
   const extra = state.timers.find(isExtra);
   if (extra && extra.stopwatchIds.length !== state.stopwatches.length) {
     settle(extra);
     extra.stopwatchIds = state.stopwatches.map((w) => w.id);
   }
+  stampEdits();
   saveState();
   render();
   updateKeepAlive();
@@ -1396,6 +1430,7 @@ function deleteTimer(t) {
   settle(t);
   cancelBooked(t.id);
   state.timers = state.timers.filter((x) => x !== t);
+  state.deleted[t.id] = Date.now();
   commit();
 }
 
@@ -1404,6 +1439,7 @@ function resetStopwatch(w) {
   // Bank any running time first so it isn't credited after the reset.
   state.timers.forEach((t) => settle(t));
   w.totalMs = 0;
+  w.resetAt = Date.now();
   commit();
 }
 
@@ -1415,6 +1451,7 @@ function deleteStopwatch(w) {
     t.restStopwatchIds = t.restStopwatchIds.filter((id) => id !== w.id);
   }
   state.stopwatches = state.stopwatches.filter((x) => x !== w);
+  state.deleted[w.id] = Date.now();
   commit();
 }
 
@@ -2173,6 +2210,7 @@ reviewForm.addEventListener('submit', (e) => {
     x.focusScale = 10;
     x.place = reviewForm.elements.place.value.trim().slice(0, 40);
     x.subject = reviewForm.elements.subject.value.trim().slice(0, 60);
+    x.editedAt = Date.now();
   }
   reviewDialog.close();
   commit();
@@ -2619,6 +2657,333 @@ document.addEventListener('keydown', unlockAudio, true);
 window.addEventListener('pagehide', () => { state.timers.forEach((t) => settle(t)); saveState(); });
 
 navigator.storage?.persist?.().catch(() => {});
+// ---------------------------------------------------------------------------
+// Sync across devices
+//
+// A sync key (a random code you keep) unlocks your data on any device. The
+// key never leaves the browser: it is hashed into an id for the server, and
+// separately stretched into an AES key that encrypts everything before
+// upload, so the server only ever stores unreadable data.
+
+// Your Supabase project (both values are meant to be public).
+const SYNC_URL = 'https://rflxsbbbwkhbsqupoukq.supabase.co';
+const SYNC_API_KEY = 'sb_publishable_KyDatLX7pBGXbsGEwQDFig_dMGvXsKp';
+const syncConfigured = () => !!(SYNC_URL && SYNC_API_KEY);
+
+const SYNC_KEY = STORAGE_KEY + ':sync';
+let sync = (() => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || null; } catch { return null; } })();
+let syncCrypto = null; // { id, key } derived from the phrase
+let syncStatus = { kind: 'idle', text: '' };
+let syncBusy = false;
+let syncDirty = false;
+let syncTimer = null;
+let lastPushedJson = '';
+// Compare copies by content, not by the order their fields happen to be in.
+const canon = (s) => JSON.stringify(normalize(JSON.parse(JSON.stringify(s))));
+
+const saveSyncConfig = () => {
+  try { sync ? localStorage.setItem(SYNC_KEY, JSON.stringify(sync)) : localStorage.removeItem(SYNC_KEY); } catch {}
+};
+
+// 25 characters from an alphabet without look-alikes (no 0/O, 1/I/L): ~124 bits.
+const KEY_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+function newSyncPhrase() {
+  const bytes = crypto.getRandomValues(new Uint8Array(25));
+  const chars = [...bytes].map((b) => KEY_ALPHABET[b % KEY_ALPHABET.length]).join('');
+  return chars.match(/.{5}/g).join('-');
+}
+const cleanPhrase = (p) => String(p).toUpperCase().replace(/[^0-9A-Z]/g, '');
+const formatPhrase = (p) => (cleanPhrase(p).match(/.{1,5}/g) || []).join('-');
+
+const toHex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const toB64 = (bytes) => { let s = ''; bytes.forEach((b) => { s += String.fromCharCode(b); }); return btoa(s); };
+const fromB64 = (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0));
+
+async function deriveSyncCrypto(phrase) {
+  const enc = new TextEncoder();
+  const clean = cleanPhrase(phrase);
+  const id = toHex(await crypto.subtle.digest('SHA-256', enc.encode('productivity-tracker:id:' + clean)));
+  const base = await crypto.subtle.importKey('raw', enc.encode(clean), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: enc.encode('productivity-tracker:sync:v1'), iterations: 210_000, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+  );
+  return { id, key };
+}
+
+async function encryptState(obj, key) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(obj))));
+  const out = new Uint8Array(iv.length + data.length);
+  out.set(iv); out.set(data, iv.length);
+  return 'v1:' + toB64(out);
+}
+
+async function decryptState(text, key) {
+  const bytes = fromB64(String(text).replace(/^v1:/, ''));
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, key, bytes.slice(12));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+async function rpc(name, body) {
+  const headers = { 'Content-Type': 'application/json', apikey: SYNC_API_KEY };
+  if (SYNC_API_KEY.startsWith('eyJ')) headers.Authorization = `Bearer ${SYNC_API_KEY}`; // older "anon" keys
+  const res = await fetch(`${SYNC_URL.replace(/\/+$/, '')}/rest/v1/rpc/${name}`, { method: 'POST', headers, body: JSON.stringify(body), cache: 'no-store' });
+  if (!res.ok) throw new Error(`Server said ${res.status}`);
+  return res.json();
+}
+
+async function fetchVault() {
+  const rows = await rpc('get_vault', { p_id: syncCrypto.id });
+  const row = Array.isArray(rows) ? rows[0] : rows;
+  if (!row || !row.data) return null;
+  return { state: normalize(await decryptState(row.data, syncCrypto.key)), version: row.version };
+}
+
+/**
+ * Combine two copies of the data. Study history is merged (each day keeps
+ * the most time either copy saw, sessions are combined), timers and
+ * stopwatches keep their newest edit, deletions and resets carry over.
+ */
+function mergeStates(a, b) {
+  const m = normalize(JSON.parse(JSON.stringify(a)));
+  const newer = (b.modifiedAt || 0) > (a.modifiedAt || 0) ? b : a;
+  m.deleted = { ...a.deleted, ...b.deleted };
+  for (const [id, at] of Object.entries(b.deleted)) m.deleted[id] = Math.max(at, a.deleted[id] || 0);
+
+  // History. A copy that hasn't seen a newer "clear history" only adds what came after it.
+  const clearedAt = Math.max(a.historyClearedAt, b.historyClearedAt);
+  const clearDay = clearedAt ? dayKey(clearedAt) : '';
+  const fresh = (x) => (x.historyClearedAt >= clearedAt
+    ? { log: x.log, sessions: x.sessions, distractions: x.distractions, commitments: x.commitments }
+    : {
+        log: Object.fromEntries(Object.entries(x.log).filter(([k]) => k > clearDay)),
+        sessions: x.sessions.filter((s) => s.end > clearedAt),
+        distractions: Object.fromEntries(Object.entries(x.distractions).filter(([k]) => k > clearDay)),
+        commitments: Object.fromEntries(Object.entries(x.commitments).filter(([k]) => k > clearDay)),
+      });
+  const ha = fresh(a), hb = fresh(b);
+  m.historyClearedAt = clearedAt;
+  m.log = {};
+  for (const k of new Set([...Object.keys(ha.log), ...Object.keys(hb.log)])) {
+    const x = ha.log[k], y = hb.log[k];
+    if (!x || !y) { m.log[k] = { ...(x || y) }; continue; }
+    const starts = [x.firstStart, y.firstStart].filter(Boolean);
+    m.log[k] = { workMs: Math.max(x.workMs, y.workMs), firstStart: starts.length ? Math.min(...starts) : null, lastEnd: Math.max(x.lastEnd || 0, y.lastEnd || 0) || null };
+  }
+  m.distractions = {};
+  for (const k of new Set([...Object.keys(ha.distractions), ...Object.keys(hb.distractions)])) m.distractions[k] = Math.max(ha.distractions[k] || 0, hb.distractions[k] || 0);
+  const older = newer === a ? hb : ha, newest = newer === a ? ha : hb;
+  m.commitments = { ...older.commitments, ...newest.commitments };
+  const filled = (s) => (s.focus ? 1 : 0) + (s.subject ? 1 : 0) + (s.place ? 1 : 0);
+  const sessions = new Map();
+  for (const s of [...ha.sessions, ...hb.sessions]) {
+    const cur = sessions.get(s.id);
+    // The latest check-in answer wins; otherwise the more complete one.
+    if (!cur || s.editedAt > cur.editedAt || (s.editedAt === cur.editedAt && filled(s) > filled(cur))) sessions.set(s.id, s);
+  }
+  m.sessions = [...sessions.values()].sort((x, y) => x.end - y.end);
+  m.promptedDay = [a.promptedDay, b.promptedDay].sort().pop() || '';
+
+  // Stopwatches: newest name; a more recent reset wins, otherwise the larger total.
+  const swB = new Map(b.stopwatches.map((w) => [w.id, w]));
+  const swIds = [...a.stopwatches.map((w) => w.id), ...b.stopwatches.map((w) => w.id).filter((id) => !a.stopwatches.some((w) => w.id === id))];
+  m.stopwatches = swIds.filter((id) => !m.deleted[id]).map((id) => {
+    const x = a.stopwatches.find((w) => w.id === id), y = swB.get(id);
+    if (!x || !y) return { ...(x || y) };
+    const named = (y.updatedAt || 0) > (x.updatedAt || 0) ? y : x;
+    const total = x.resetAt === y.resetAt ? Math.max(x.totalMs, y.totalMs) : (x.resetAt > y.resetAt ? x : y).totalMs;
+    return { ...named, totalMs: total, resetAt: Math.max(x.resetAt, y.resetAt) };
+  });
+
+  // Timers: the newest edit of each.
+  const tB = new Map(b.timers.map((t) => [t.id, t]));
+  const tIds = [...a.timers.map((t) => t.id), ...b.timers.map((t) => t.id).filter((id) => !a.timers.some((t) => t.id === id))];
+  m.timers = tIds.filter((id) => !m.deleted[id]).map((id) => {
+    const x = a.timers.find((t) => t.id === id), y = tB.get(id);
+    if (!x || !y) return { ...(x || y) };
+    return { ...((y.updatedAt || 0) > (x.updatedAt || 0) ? y : x) };
+  });
+  m.modifiedAt = Math.max(a.modifiedAt || 0, b.modifiedAt || 0);
+  return normalize(m); // re-checks links and the built-in timers
+}
+
+function applySynced(next) {
+  [...booked.keys()].forEach(cancelBooked);
+  state = next;
+  lastSegment.clear();
+  lastSig.clear();
+  stampEdits(); // remember these as the baseline, not as new edits
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+  render();
+  updateKeepAlive();
+  bookAllAlarms();
+}
+
+function setSyncStatus(kind, text) {
+  syncStatus = { kind, text };
+  const badge = $('#sync-state');
+  badge.className = `sync-state ${kind}`;
+  badge.textContent = !sync ? '' : kind === 'ok' ? '✓' : kind === 'err' ? '!' : kind === 'busy' ? '…' : '';
+  badge.title = text;
+  if (syncDialog.open) renderSyncDialog();
+}
+
+/** Pull, merge and push. Safe to call any time; overlapping calls are folded. */
+async function syncNow({ quiet = true } = {}) {
+  if (!sync || !syncConfigured()) return;
+  if (syncBusy) { syncDirty = true; return; }
+  // Don't swap data out from under an open editor; try again shortly.
+  if ([...document.querySelectorAll('dialog[open]')].some((d) => d !== syncDialog)) { scheduleSync(5000); return; }
+  syncBusy = true;
+  setSyncStatus('busy', 'Syncing…');
+  try {
+    syncCrypto ||= await deriveSyncCrypto(sync.phrase);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const remote = await fetchVault();
+      let merged = state;
+      if (remote) {
+        merged = mergeStates(state, remote.state);
+        sync.version = remote.version;
+        if (canon(merged) !== canon(state)) applySynced(merged);
+      } else {
+        sync.version = 0;
+      }
+      const json = canon(state);
+      const remoteJson = remote ? canon(remote.state) : '';
+      if (json === remoteJson || (json === lastPushedJson && remote)) break; // nothing new to send
+      const v = await rpc('put_vault', { p_id: syncCrypto.id, p_data: await encryptState(state, syncCrypto.key), p_version: sync.version });
+      if (v === -1) continue; // another device saved first: merge again
+      sync.version = v;
+      lastPushedJson = json;
+      break;
+    }
+    sync.lastSync = Date.now();
+    saveSyncConfig();
+    setSyncStatus('ok', `Synced at ${fmtTimeOfDay(sync.lastSync)}`);
+  } catch (err) {
+    console.warn('Sync failed', err);
+    setSyncStatus('err', navigator.onLine === false ? 'Offline — will sync when you\'re back online' : `Couldn't sync (${err.message || err}). Will retry.`);
+    scheduleSync(30_000);
+  } finally {
+    syncBusy = false;
+    if (syncDirty) { syncDirty = false; scheduleSync(1000); }
+  }
+}
+
+function scheduleSync(ms = 4000) {
+  if (!sync || !syncConfigured()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => syncNow(), ms);
+}
+
+// Every save schedules a sync a few seconds later (running timers save every
+// second, so this also keeps a running session up to date, about every 30s).
+let lastAutoSync = 0;
+afterSave = () => {
+  if (!sync) return;
+  const now = Date.now();
+  if (now - lastAutoSync > 30_000) { lastAutoSync = now; scheduleSync(4000); }
+};
+
+// ---- Sync dialog
+
+const syncDialog = $('#sync-dialog');
+let showKey = false;
+
+function renderSyncDialog() {
+  const body = $('#sync-body');
+  if (!syncConfigured()) {
+    body.replaceChildren(el('p', { text: "Sync isn't connected to a server yet." }));
+    return;
+  }
+  if (!sync) {
+    const input = el('input', { type: 'text', placeholder: 'XXXXX-XXXXX-XXXXX-XXXXX-XXXXX', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Sync key' });
+    const status = el('p', { class: 'sync-status' });
+    const connect = el('button', { class: 'btn primary', text: 'Connect', onclick: async () => {
+      const phrase = formatPhrase(input.value);
+      if (cleanPhrase(phrase).length !== 25) { status.className = 'sync-status err'; status.textContent = 'A sync key has 25 letters and numbers.'; return; }
+      status.className = 'sync-status'; status.textContent = 'Checking…';
+      try {
+        syncCrypto = await deriveSyncCrypto(phrase);
+        const remote = await fetchVault();
+        if (!remote) { syncCrypto = null; status.className = 'sync-status err'; status.textContent = 'No data found for that key. Check it and try again.'; return; }
+        sync = { phrase, version: remote.version, lastSync: 0 };
+        saveSyncConfig();
+        // Joining: this device's timers and settings give way to the synced ones;
+        // its study history is added in.
+        const local = JSON.parse(JSON.stringify(state));
+        local.modifiedAt = 0;
+        local.timers.forEach((t) => { t.updatedAt = 0; });
+        local.stopwatches.forEach((w) => { w.updatedAt = 0; });
+        applySynced(mergeStates(local, remote.state));
+        await syncNow();
+        toast('Connected — this device is now synced ☁');
+      } catch (err) {
+        syncCrypto = null;
+        status.className = 'sync-status err';
+        status.textContent = err.name === 'OperationError' ? "That key doesn't match the saved data." : `Couldn't connect (${err.message || err}).`;
+      }
+    } });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') connect.click(); });
+    body.replaceChildren(
+      el('p', { text: 'Keep your timers, stopwatches and study history the same on every device. Your data is encrypted on this device before it\'s uploaded — only your sync key can unlock it.' }),
+      el('button', { class: 'btn primary', text: 'Turn on sync (create a key)', onclick: async () => {
+        sync = { phrase: newSyncPhrase(), version: 0, lastSync: 0, fresh: true };
+        syncCrypto = null;
+        saveSyncConfig();
+        showKey = true;
+        renderSyncDialog();
+        await syncNow();
+      } }),
+      el('p', { class: 'sync-or', text: '— or, already using sync on another device? —' }),
+      el('div', { class: 'sync-row' }, input, connect),
+      status
+    );
+    return;
+  }
+  const keyBox = el('div', { class: `sync-key${showKey ? '' : ' masked'}`, text: showKey ? sync.phrase : '•••••-•••••-•••••-•••••-•••••' });
+  body.replaceChildren(
+    el('p', { class: `sync-status ${syncStatus.kind}`, text: syncStatus.text || (sync.lastSync ? `Last synced ${fmtTimeOfDay(sync.lastSync)}` : 'Not synced yet') }),
+    el('div', {}, el('p', { class: 'sync-status', text: 'Your sync key — enter it on your other devices:' })),
+    keyBox,
+    sync.fresh ? el('p', { class: 'sync-warn', text: '⚠️ Save this key somewhere safe (a password manager or a photo). Without it your synced data can\'t be recovered — not even by the app.' }) : null,
+    el('div', { class: 'sync-row' },
+      el('button', { class: 'btn', text: showKey ? 'Hide key' : 'Show key', onclick: () => { showKey = !showKey; renderSyncDialog(); } }),
+      el('button', { class: 'btn', text: 'Copy key', onclick: async () => {
+        try { await navigator.clipboard.writeText(sync.phrase); toast('Sync key copied', { ms: 2500 }); } catch { showKey = true; renderSyncDialog(); }
+      } }),
+      el('button', { class: 'btn primary', text: 'Sync now', disabled: syncBusy, onclick: () => syncNow({ quiet: false }) })
+    ),
+    el('button', { class: 'link-btn danger-link', text: 'Turn off sync on this device', onclick: () => {
+      if (!confirm('Stop syncing this device? Your data stays here and in your sync storage; you can reconnect later with your key.')) return;
+      sync = null; syncCrypto = null; lastPushedJson = '';
+      saveSyncConfig();
+      setSyncStatus('idle', '');
+      renderSyncDialog();
+    } })
+  );
+}
+
+$('#sync-btn').addEventListener('click', () => {
+  if (sync?.fresh && sync.lastSync) { /* keep the warning until the dialog is closed once */ }
+  renderSyncDialog();
+  syncDialog.showModal();
+});
+$('#sync-close').addEventListener('click', () => syncDialog.close());
+syncDialog.addEventListener('close', () => {
+  if (sync?.fresh && sync.lastSync) { delete sync.fresh; saveSyncConfig(); }
+  showKey = false;
+});
+syncDialog.addEventListener('click', (e) => { if (e.target === syncDialog) syncDialog.close(); });
+
+// Sync when the app opens, when you come back to it, when the network
+// returns, and every minute while it's open.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSync(500); });
+window.addEventListener('online', () => scheduleSync(500));
+setInterval(() => { if (!document.hidden) syncNow(); }, 60_000);
+if (sync) { setSyncStatus('idle', ''); scheduleSync(300); }
+
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   // updateViaCache 'none': always fetch sw.js fresh so new versions are noticed.
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })

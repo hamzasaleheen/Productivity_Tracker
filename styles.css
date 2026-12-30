@@ -447,6 +447,24 @@ dialog.wide { width: min(760px, calc(100vw - 24px)); }
 /* Finish: end a timer early and log it */
 .btn.finish { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }
 
+/* Sync */
+.sync { padding: 18px 20px 20px; display: grid; gap: 14px; }
+.sync-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#sync-body { display: grid; gap: 12px; }
+#sync-body p { margin: 0; }
+.sync-key { font: 700 1.05rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.04em; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); border: 1px dashed var(--accent); word-break: break-all; text-align: center; user-select: all; }
+.sync-key.masked { color: var(--muted); letter-spacing: 0.2em; }
+.sync-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.sync-row input { flex: 1; min-width: 180px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-transform: uppercase; }
+.sync-warn { font-size: 0.85rem; color: var(--accent); }
+.sync-status { font-size: 0.9rem; color: var(--muted); }
+.sync-status.ok { color: var(--running); }
+.sync-status.err { color: var(--danger); }
+.sync-state { font-size: 0.75rem; text-decoration: none; display: inline-block; }
+.sync-state.ok { color: var(--running); }
+.sync-state.err { color: var(--danger); }
+.sync-or { text-align: center; color: var(--muted); font-size: 0.85rem; }
+
 /* Calendar heatmap */
 /* rtl on the scroller makes it start scrolled to the newest weeks on narrow screens */
 .heatmap-wrap { overflow-x: auto; padding-bottom: 4px; direction: rtl; }
