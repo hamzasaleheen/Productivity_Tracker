@@ -47,24 +47,49 @@ function newPomodoro() {
   };
 }
 
-/** Switch the Pomodoro to a preset length. Time already run stays counted. */
-function setPomodoroLength(t, min) {
-  if (t.workMs === min * 60_000 && t.restMs === 0 && t.reps === 1) return;
+// Custom Pomodoro lengths set in the Custom screen are saved as presets.
+const MAX_POMO_PRESETS = 6;
+const pomoKey = (p) => `${p.workMs}|${p.restMs}|${p.reps}`;
+const isBuiltinPomo = (p) => p.restMs === 0 && p.reps === 1 && POMODORO_MINUTES.some((m) => m * 60_000 === p.workMs);
+const shortLen = (ms) => (ms % 60_000 === 0 ? `${ms / 60_000}m` : fmtDuration(ms));
+const pomoLabel = (p) => (p.reps === 1 && !p.restMs ? shortLen(p.workMs) : `${shortLen(p.workMs)}/${shortLen(p.restMs)} ×${p.reps}`);
+const pomoSetting = (t) => ({ workMs: t.workMs, restMs: t.restMs, reps: t.reps });
+
+/** Remember the Pomodoro's current custom setting as a one-click preset. Returns true if it's new. */
+function savePomoPreset(t) {
+  if (t.builtin !== 'pomodoro') return false;
+  const p = pomoSetting(t);
+  const list = t.customPresets || [];
+  if (isBuiltinPomo(p) || list.some((x) => pomoKey(x) === pomoKey(p))) return false;
+  t.customPresets = [...list, p].slice(-MAX_POMO_PRESETS);
+  t.updatedAt = Date.now();
+  return true;
+}
+
+function removePomoPreset(t, p) {
+  t.customPresets = (t.customPresets || []).filter((x) => pomoKey(x) !== pomoKey(p));
+  commit();
+}
+
+/** Switch the Pomodoro to a preset. Time already run stays counted. */
+function setPomodoroPreset(t, p) {
+  if (pomoKey(pomoSetting(t)) === pomoKey(p)) return;
   if (t.status === 'running' || t.status === 'paused') {
-    if (!confirm(`Switch the Pomodoro to ${min} minutes? This restarts the countdown; time already run stays counted.`)) return;
+    if (!confirm(`Switch the Pomodoro to ${pomoLabel(p)}? This restarts the countdown; time already run stays counted.`)) return;
   }
   settle(t);
   cancelBooked(t.id);
-  t.workMs = min * 60_000;
-  t.restMs = 0;
-  t.reps = 1;
+  t.workMs = p.workMs;
+  t.restMs = p.restMs;
+  t.reps = p.reps;
   resetRun(t);
   lastTimerId = t.id;
   commit();
 }
+const setPomodoroLength = (t, min) => setPomodoroPreset(t, { workMs: min * 60_000, restMs: 0, reps: 1 });
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2027.01.03';
+const APP_VERSION = '2027.01.04';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -114,6 +139,12 @@ function normalize(raw) {
       createdAt: Number(t.createdAt) || Date.now(),
       updatedAt: Number(t.updatedAt) || 0,
       ...(['pomodoro', 'extra'].includes(t.builtin) ? { builtin: t.builtin } : {}),
+      ...(t.builtin === 'pomodoro' && Array.isArray(t.customPresets) ? {
+        customPresets: t.customPresets
+          .map((p) => ({ workMs: Math.max(1000, Number(p?.workMs) || 0), restMs: Math.max(0, Number(p?.restMs) || 0), reps: Math.min(99, Math.max(1, Math.floor(Number(p?.reps) || 1))) }))
+          .filter((p, i, a) => a.findIndex((x) => pomoKey(x) === pomoKey(p)) === i)
+          .slice(-MAX_POMO_PRESETS),
+      } : {}),
     }));
   // The built-in Pomodoro timer always exists, once, at the top.
   const pomos = s.timers.filter((t) => t.builtin === 'pomodoro');
@@ -466,8 +497,15 @@ function timerCard(t) {
     t.builtin === 'pomodoro'
       ? el('div', { class: 'pomo-presets', role: 'group', 'aria-label': 'Pomodoro length' },
           POMODORO_MINUTES.map((min) => {
-            const active = t.workMs === min * 60_000 && t.reps === 1;
+            const active = t.workMs === min * 60_000 && t.reps === 1 && !t.restMs;
             return el('button', { class: `btn${active ? ' active' : ''}`, 'aria-pressed': String(active), text: `${min}m`, onclick: () => setPomodoroLength(t, min) });
+          }),
+          (t.customPresets || []).map((p) => {
+            const active = pomoKey(pomoSetting(t)) === pomoKey(p);
+            const label = pomoLabel(p);
+            return el('span', { class: `pomo-custom${active ? ' active' : ''}` },
+              el('button', { class: `btn${active ? ' active' : ''}`, 'aria-pressed': String(active), title: 'Your saved preset', text: label, onclick: () => setPomodoroPreset(t, p) }),
+              el('button', { class: 'pomo-x', 'aria-label': `Remove the ${label} preset`, title: 'Remove preset', text: '×', onclick: () => removePomoPreset(t, p) }));
           }))
       : null,
     isInterval(t) ? el('p', { class: 'phase', 'data-phase': '' }) : null,
@@ -1394,7 +1432,7 @@ function act(t, fn) {
 }
 
 // What counts as an edit to a timer or stopwatch, for "newest edit wins" syncing.
-const timerSig = (t) => JSON.stringify([t.name, t.workMs, t.restMs, t.reps, t.stopwatchIds, t.restStopwatchIds, t.ringtone, t.status, t.elapsedMs, t.runStartedAt]);
+const timerSig = (t) => JSON.stringify([t.name, t.workMs, t.restMs, t.reps, t.stopwatchIds, t.restStopwatchIds, t.ringtone, t.status, t.elapsedMs, t.runStartedAt, t.customPresets]);
 const swSig = (w) => JSON.stringify([w.name, w.resetAt]);
 const lastSig = new Map();
 function stampEdits() {
@@ -1617,6 +1655,8 @@ timerForm.addEventListener('submit', (e) => {
       t.reps = reps;
       resetRun(t);
     }
+    // A custom Pomodoro length becomes a one-click preset right away.
+    if (savePomoPreset(t)) toast(`${pomoLabel(pomoSetting(t))} saved as a Pomodoro preset`, { ms: 3000 });
     bookAlarms(t); // length or ringtone may have changed
   } else {
     state.timers.push({

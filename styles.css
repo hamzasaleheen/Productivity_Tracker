@@ -459,6 +459,15 @@ select {
 .pomo-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
 .pomo-presets .btn { min-width: 64px; }
 .pomo-presets .btn.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.pomo-custom { position: relative; display: inline-flex; }
+.pomo-custom > .btn { padding-right: 26px; }
+.pomo-x {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 20px; height: 20px; border-radius: 50%; border: 0; padding: 0; line-height: 1;
+  background: transparent; color: var(--muted); font-size: 1rem; cursor: pointer;
+}
+.pomo-x:hover, .pomo-x:focus-visible { background: color-mix(in srgb, var(--danger) 22%, transparent); color: var(--danger); }
+.pomo-custom.active .pomo-x { color: var(--accent-ink); }
 
 /* Extra study stopwatch */
 .card.extra { border-color: color-mix(in srgb, var(--running) 45%, var(--border)); }
