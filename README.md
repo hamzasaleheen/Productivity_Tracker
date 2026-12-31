@@ -90,12 +90,13 @@ A clock app where **timers feed stopwatches that never reset on their own**.
   anywhere. Turn it off with the checkbox under *Background*; picking
   *Night* as your background also turns it off and keeps the red light on all day.
 - **Sync across devices:** tap **☁ Sync** at the bottom of the page and
-  *Turn on sync* to get a sync key (25 letters and numbers). Enter that key
-  on your other devices and they all share the same timers, stopwatches and
-  history, kept up to date automatically. Your data is encrypted on your
-  device before it's uploaded, so only your key can unlock it. Keep the key
-  somewhere safe; it can't be recovered. (Uploaded ringtones and per-device
-  settings like the background theme stay on each device.)
+  create an account with your email and a password (or sign in). Sign in
+  with the same account on your other devices and they all share the same
+  timers, stopwatches and history, kept up to date automatically. Each
+  account's data is private to that account. Prefer no account? Choose
+  *Use a sync key instead* for an end-to-end encrypted key. (Uploaded
+  ringtones and per-device settings like the background theme stay on
+  each device.)
 - **Export backup / Import backup** at the bottom saves your data to a JSON
   file and loads it back.
 

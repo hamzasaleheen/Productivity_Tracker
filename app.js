@@ -64,7 +64,7 @@ function setPomodoroLength(t, min) {
 }
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2027.01.01';
+const APP_VERSION = '2027.01.02';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -2740,6 +2740,134 @@ async function fetchVault() {
   return { state: normalize(await decryptState(row.data, syncCrypto.key)), version: row.version };
 }
 
+// ---- Accounts (email + password, via Supabase Auth)
+//
+// Signed-in data is stored per account and protected by database rules:
+// only that account can read or change it.
+
+class SignedOut extends Error {}
+
+const authHeaders = (token) => {
+  const h = { 'Content-Type': 'application/json', apikey: SYNC_API_KEY };
+  h.Authorization = `Bearer ${token || (SYNC_API_KEY.startsWith('eyJ') ? SYNC_API_KEY : '')}`;
+  if (!token && !SYNC_API_KEY.startsWith('eyJ')) delete h.Authorization;
+  return h;
+};
+const syncBase = () => SYNC_URL.replace(/\/+$/, '');
+
+async function authCall(path, body, { method = 'POST', token } = {}) {
+  const res = await fetch(`${syncBase()}/auth/v1/${path}`, { method, headers: authHeaders(token), body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = data.msg || data.error_description || data.message || data.error || `Server said ${res.status}`;
+    const err = new Error(msg); err.status = res.status; err.code = data.error_code || data.code; throw err;
+  }
+  return data;
+}
+
+const sessionFrom = (d) => ({
+  access_token: d.access_token,
+  refresh_token: d.refresh_token,
+  expires_at: d.expires_at ? d.expires_at * 1000 : Date.now() + (Number(d.expires_in) || 3600) * 1000,
+});
+
+async function refreshSession() {
+  try {
+    const d = await authCall('token?grant_type=refresh_token', { refresh_token: sync.session.refresh_token });
+    sync.session = sessionFrom(d);
+    saveSyncConfig();
+  } catch (err) {
+    if (err.status && err.status < 500) throw new SignedOut('Your sign-in expired');
+    throw err;
+  }
+}
+
+/** A data request on behalf of the signed-in account, refreshing the sign-in when needed. */
+async function accountFetch(path, init = {}) {
+  if (Date.now() > sync.session.expires_at - 60_000) await refreshSession();
+  const go = () => fetch(`${syncBase()}/rest/v1/${path}`, { ...init, headers: authHeaders(sync.session.access_token), cache: 'no-store' });
+  let res = await go();
+  if (res.status === 401) { await refreshSession(); res = await go(); }
+  if (res.status === 401) throw new SignedOut('Your sign-in expired');
+  if (!res.ok) throw new Error(`Server said ${res.status}`);
+  return res.json();
+}
+
+// The two storage backends behind one interface.
+async function remoteGet() {
+  if (sync.mode === 'account') {
+    const rows = await accountFetch('user_data?select=data,version');
+    const row = rows[0];
+    return row ? { state: normalize(row.data), version: row.version } : null;
+  }
+  return fetchVault();
+}
+
+async function remotePut(obj, version) {
+  if (sync.mode === 'account') {
+    return accountFetch('rpc/put_user_data', { method: 'POST', body: JSON.stringify({ p_data: obj, p_version: version }) });
+  }
+  return rpc('put_vault', { p_id: syncCrypto.id, p_data: await encryptState(obj, syncCrypto.key), p_version: version });
+}
+
+/** Start syncing this device with an account or key that already has data (or none yet). */
+async function joinSync(config) {
+  sync = { ...config, version: 0, lastSync: 0 };
+  saveSyncConfig();
+  const remote = await remoteGet();
+  if (remote) {
+    // This device's timers and settings give way to the synced ones; its study history is added in.
+    const local = JSON.parse(JSON.stringify(state));
+    local.modifiedAt = 0;
+    local.timers.forEach((t) => { t.updatedAt = 0; });
+    local.stopwatches.forEach((w) => { w.updatedAt = 0; });
+    applySynced(mergeStates(local, remote.state));
+  }
+  await syncNow();
+}
+
+function signOutLocally(message) {
+  const wasAccount = sync?.mode === 'account';
+  const token = sync?.session?.access_token;
+  sync = null; syncCrypto = null; lastPushedJson = '';
+  saveSyncConfig();
+  setSyncStatus(message ? 'err' : 'idle', message || '');
+  if (wasAccount && token) authCall('logout', null, { token }).catch(() => {});
+}
+
+// Links from emails (confirm sign-up, reset password) come back with the
+// sign-in in the address: pick it up, then tidy the address.
+let pendingRecovery = false;
+async function adoptSessionFromLink() {
+  if (!location.hash.includes('access_token=') && !location.hash.includes('error=')) return;
+  const params = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, '', location.pathname + location.search);
+  if (params.get('error')) { toast(`Sign-in link problem: ${params.get('error_description') || params.get('error')}`); return; }
+  if (!syncConfigured()) return;
+  try {
+    const session = sessionFrom({ access_token: params.get('access_token'), refresh_token: params.get('refresh_token'), expires_at: Number(params.get('expires_at')) || 0, expires_in: params.get('expires_in') });
+    const user = await authCall('user', null, { method: 'GET', token: session.access_token });
+    if (sync && !(sync.mode === 'account' && sync.email === user.email)) signOutLocally();
+    pendingRecovery = params.get('type') === 'recovery';
+    await joinSync({ mode: 'account', email: user.email, session });
+    toast(pendingRecovery ? 'Signed in — now choose a new password' : `Signed in as ${user.email} ☁`);
+    if (pendingRecovery) { renderSyncDialog(); syncDialog.showModal(); }
+  } catch (err) {
+    toast(`Couldn't sign in from that link (${err.message || err})`);
+  }
+}
+
+const friendlyAuthError = (err) => {
+  const m = String(err.message || err);
+  if (/invalid login credentials/i.test(m)) return 'Wrong email or password.';
+  if (/email not confirmed/i.test(m)) return 'Please confirm your email first — check your inbox for the link.';
+  if (/already registered|already exists/i.test(m)) return 'There\'s already an account with that email. Sign in instead.';
+  if (/rate limit|too many/i.test(m)) return 'Too many attempts. Wait a minute and try again.';
+  if (/password/i.test(m)) return m;
+  if (/fetch|network/i.test(m)) return 'Couldn\'t reach the server. Check your connection.';
+  return m;
+};
+
 /**
  * Combine two copies of the data. Study history is merged (each day keeps
  * the most time either copy saw, sessions are combined), timers and
@@ -2838,9 +2966,9 @@ async function syncNow({ quiet = true } = {}) {
   syncBusy = true;
   setSyncStatus('busy', 'Syncing…');
   try {
-    syncCrypto ||= await deriveSyncCrypto(sync.phrase);
+    if (sync.mode !== 'account') syncCrypto ||= await deriveSyncCrypto(sync.phrase);
     for (let attempt = 0; attempt < 3; attempt++) {
-      const remote = await fetchVault();
+      const remote = await remoteGet();
       let merged = state;
       if (remote) {
         merged = mergeStates(state, remote.state);
@@ -2852,7 +2980,7 @@ async function syncNow({ quiet = true } = {}) {
       const json = canon(state);
       const remoteJson = remote ? canon(remote.state) : '';
       if (json === remoteJson || (json === lastPushedJson && remote)) break; // nothing new to send
-      const v = await rpc('put_vault', { p_id: syncCrypto.id, p_data: await encryptState(state, syncCrypto.key), p_version: sync.version });
+      const v = await remotePut(JSON.parse(JSON.stringify(state)), sync.version);
       if (v === -1) continue; // another device saved first: merge again
       sync.version = v;
       lastPushedJson = json;
@@ -2863,6 +2991,11 @@ async function syncNow({ quiet = true } = {}) {
     setSyncStatus('ok', `Synced at ${fmtTimeOfDay(sync.lastSync)}`);
   } catch (err) {
     console.warn('Sync failed', err);
+    if (err instanceof SignedOut) {
+      // Keep the data on this device; just ask to sign in again.
+      signOutLocally('Signed out — sign in again to keep syncing');
+      return;
+    }
     setSyncStatus('err', navigator.onLine === false ? 'Offline — will sync when you\'re back online' : `Couldn't sync (${err.message || err}). Will retry.`);
     scheduleSync(30_000);
   } finally {
@@ -2891,60 +3024,119 @@ afterSave = () => {
 const syncDialog = $('#sync-dialog');
 let showKey = false;
 
+const fillKids = (node, ...kids) => node.replaceChildren(...kids.filter(Boolean)); // skips empty slots
+let syncView = 'signin'; // 'signin' | 'signup' | 'forgot' | 'key'
+
 function renderSyncDialog() {
   const body = $('#sync-body');
   if (!syncConfigured()) {
-    body.replaceChildren(el('p', { text: "Sync isn't connected to a server yet." }));
+    fillKids(body, el('p', { text: "Sync isn't connected to a server yet." }));
     return;
   }
+  const status = el('p', { class: 'sync-status', role: 'status' });
+  const say = (text, kind = '') => { status.className = `sync-status ${kind}`; status.textContent = text; };
+
   if (!sync) {
-    const input = el('input', { type: 'text', placeholder: 'XXXXX-XXXXX-XXXXX-XXXXX-XXXXX', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Sync key' });
-    const status = el('p', { class: 'sync-status' });
-    const connect = el('button', { class: 'btn primary', text: 'Connect', onclick: async () => {
-      const phrase = formatPhrase(input.value);
-      if (cleanPhrase(phrase).length !== 25) { status.className = 'sync-status err'; status.textContent = 'A sync key has 25 letters and numbers.'; return; }
-      status.className = 'sync-status'; status.textContent = 'Checking…';
+    if (syncView === 'key') return renderKeyJoin(body, status, say);
+    const email = el('input', { type: 'email', placeholder: 'you@example.com', autocomplete: 'email', 'aria-label': 'Email' });
+    const pass = el('input', { type: 'password', placeholder: syncView === 'signup' ? 'At least 8 characters' : 'Password', autocomplete: syncView === 'signup' ? 'new-password' : 'current-password', 'aria-label': 'Password' });
+    const pass2 = el('input', { type: 'password', placeholder: 'Type it again', autocomplete: 'new-password', 'aria-label': 'Confirm password' });
+    const tabs = el('div', { class: 'sync-tabs', role: 'tablist' },
+      ...[['signin', 'Sign in'], ['signup', 'Create account']].map(([v, label]) =>
+        el('button', { class: `btn${syncView === v || (v === 'signin' && syncView === 'forgot') ? ' active' : ''}`, role: 'tab', text: label, onclick: () => { syncView = v; renderSyncDialog(); } }))
+    );
+    const field = (label, input) => el('label', { class: 'field' }, el('span', { text: label }), input);
+    let submit;
+    if (syncView === 'forgot') {
+      submit = el('button', { class: 'btn primary', text: 'Email me a reset link', onclick: async () => {
+        if (!email.value.includes('@')) return say('Enter your email address.', 'err');
+        say('Sending…');
+        try {
+          await authCall(`recover?redirect_to=${encodeURIComponent(location.origin + location.pathname)}`, { email: email.value.trim() });
+          say('If there\'s an account for that email, a reset link is on its way. Open it on this device.', 'ok');
+        } catch (err) { say(friendlyAuthError(err), 'err'); }
+      } });
+      fillKids(body, tabs, el('p', { text: 'Enter your account email and we\'ll send you a link to choose a new password.' }), field('Email', email), submit, status,
+        el('button', { class: 'link-btn', text: '← Back to sign in', onclick: () => { syncView = 'signin'; renderSyncDialog(); } }));
+      return;
+    }
+    submit = el('button', { class: 'btn primary', text: syncView === 'signup' ? 'Create account' : 'Sign in', onclick: async () => {
+      const em = email.value.trim();
+      if (!em.includes('@')) return say('Enter your email address.', 'err');
+      if (syncView === 'signup') {
+        if (pass.value.length < 8) return say('Use at least 8 characters for your password.', 'err');
+        if (pass.value !== pass2.value) return say('The two passwords don\'t match.', 'err');
+      } else if (!pass.value) return say('Enter your password.', 'err');
+      submit.disabled = true;
+      say(syncView === 'signup' ? 'Creating your account…' : 'Signing in…');
       try {
-        syncCrypto = await deriveSyncCrypto(phrase);
-        const remote = await fetchVault();
-        if (!remote) { syncCrypto = null; status.className = 'sync-status err'; status.textContent = 'No data found for that key. Check it and try again.'; return; }
-        sync = { phrase, version: remote.version, lastSync: 0 };
-        saveSyncConfig();
-        // Joining: this device's timers and settings give way to the synced ones;
-        // its study history is added in.
-        const local = JSON.parse(JSON.stringify(state));
-        local.modifiedAt = 0;
-        local.timers.forEach((t) => { t.updatedAt = 0; });
-        local.stopwatches.forEach((w) => { w.updatedAt = 0; });
-        applySynced(mergeStates(local, remote.state));
-        await syncNow();
-        toast('Connected — this device is now synced ☁');
+        const d = syncView === 'signup'
+          ? await authCall(`signup?redirect_to=${encodeURIComponent(location.origin + location.pathname)}`, { email: em, password: pass.value })
+          : await authCall('token?grant_type=password', { email: em, password: pass.value });
+        if (!d.access_token) {
+          say(`Almost done — we sent a confirmation link to ${em}. Open it on this device to finish.`, 'ok');
+          submit.disabled = false;
+          return;
+        }
+        await joinSync({ mode: 'account', email: d.user?.email || em, session: sessionFrom(d) });
+        toast(syncView === 'signup' ? 'Account created — this device is synced ☁' : `Signed in as ${d.user?.email || em} ☁`);
+        renderSyncDialog();
       } catch (err) {
-        syncCrypto = null;
-        status.className = 'sync-status err';
-        status.textContent = err.name === 'OperationError' ? "That key doesn't match the saved data." : `Couldn't connect (${err.message || err}).`;
+        submit.disabled = false;
+        if (sync?.mode === 'account' && !(err instanceof SignedOut)) { renderSyncDialog(); return; }
+        say(friendlyAuthError(err), 'err');
       }
     } });
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') connect.click(); });
-    body.replaceChildren(
-      el('p', { text: 'Keep your timers, stopwatches and study history the same on every device. Your data is encrypted on this device before it\'s uploaded — only your sync key can unlock it.' }),
-      el('button', { class: 'btn primary', text: 'Turn on sync (create a key)', onclick: async () => {
-        sync = { phrase: newSyncPhrase(), version: 0, lastSync: 0, fresh: true };
-        syncCrypto = null;
-        saveSyncConfig();
-        showKey = true;
-        renderSyncDialog();
-        await syncNow();
-      } }),
-      el('p', { class: 'sync-or', text: '— or, already using sync on another device? —' }),
-      el('div', { class: 'sync-row' }, input, connect),
-      status
+    for (const input of [email, pass, pass2]) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit.click(); });
+    fillKids(body, 
+      el('p', { text: 'Sign in to keep your timers, stopwatches and study history the same on every device. Each account\'s data is private to that account.' }),
+      tabs,
+      field('Email', email),
+      field('Password', pass),
+      syncView === 'signup' ? field('Confirm password', pass2) : null,
+      submit,
+      status,
+      el('div', { class: 'sync-links' },
+        syncView === 'signin' ? el('button', { class: 'link-btn', text: 'Forgot password?', onclick: () => { syncView = 'forgot'; renderSyncDialog(); } }) : null,
+        el('button', { class: 'link-btn', text: 'Use a sync key instead', onclick: () => { syncView = 'key'; renderSyncDialog(); } })
+      )
     );
     return;
   }
+
+  const last = el('p', { class: `sync-status ${syncStatus.kind}`, text: syncStatus.text || (sync.lastSync ? `Last synced ${fmtTimeOfDay(sync.lastSync)}` : 'Not synced yet') });
+  const syncBtn = el('button', { class: 'btn primary', text: 'Sync now', disabled: syncBusy, onclick: () => syncNow({ quiet: false }) });
+
+  if (sync.mode === 'account') {
+    const pass = el('input', { type: 'password', placeholder: 'New password (8+ characters)', autocomplete: 'new-password', 'aria-label': 'New password' });
+    const changeBtn = el('button', { class: 'btn', text: 'Save new password', onclick: async () => {
+      if (pass.value.length < 8) return say('Use at least 8 characters.', 'err');
+      say('Saving…');
+      try {
+        if (Date.now() > sync.session.expires_at - 60_000) await refreshSession();
+        await authCall('user', { password: pass.value }, { method: 'PUT', token: sync.session.access_token });
+        pendingRecovery = false; pass.value = '';
+        say('Password changed ✓', 'ok');
+      } catch (err) { say(friendlyAuthError(err), 'err'); }
+    } });
+    fillKids(body, 
+      el('p', {}, 'Signed in as ', el('strong', { text: sync.email })),
+      last,
+      el('div', { class: 'sync-row' }, syncBtn),
+      pendingRecovery ? el('p', { class: 'sync-warn', text: 'Choose a new password for your account:' }) : null,
+      el('details', { open: pendingRecovery || undefined }, el('summary', { text: 'Change password' }), el('div', { class: 'sync-row', style: 'margin-top:8px' }, pass, changeBtn)),
+      status,
+      el('button', { class: 'link-btn danger-link', text: 'Sign out on this device', onclick: () => {
+        if (!confirm('Sign out on this device? Your data stays here and in your account; sign in again any time.')) return;
+        signOutLocally(); syncView = 'signin'; renderSyncDialog();
+      } })
+    );
+    return;
+  }
+
   const keyBox = el('div', { class: `sync-key${showKey ? '' : ' masked'}`, text: showKey ? sync.phrase : '•••••-•••••-•••••-•••••-•••••' });
-  body.replaceChildren(
-    el('p', { class: `sync-status ${syncStatus.kind}`, text: syncStatus.text || (sync.lastSync ? `Last synced ${fmtTimeOfDay(sync.lastSync)}` : 'Not synced yet') }),
+  fillKids(body, 
+    last,
     el('div', {}, el('p', { class: 'sync-status', text: 'Your sync key — enter it on your other devices:' })),
     keyBox,
     sync.fresh ? el('p', { class: 'sync-warn', text: '⚠️ Save this key somewhere safe (a password manager or a photo). Without it your synced data can\'t be recovered — not even by the app.' }) : null,
@@ -2953,15 +3145,48 @@ function renderSyncDialog() {
       el('button', { class: 'btn', text: 'Copy key', onclick: async () => {
         try { await navigator.clipboard.writeText(sync.phrase); toast('Sync key copied', { ms: 2500 }); } catch { showKey = true; renderSyncDialog(); }
       } }),
-      el('button', { class: 'btn primary', text: 'Sync now', disabled: syncBusy, onclick: () => syncNow({ quiet: false }) })
+      syncBtn
     ),
     el('button', { class: 'link-btn danger-link', text: 'Turn off sync on this device', onclick: () => {
       if (!confirm('Stop syncing this device? Your data stays here and in your sync storage; you can reconnect later with your key.')) return;
-      sync = null; syncCrypto = null; lastPushedJson = '';
-      saveSyncConfig();
-      setSyncStatus('idle', '');
-      renderSyncDialog();
+      signOutLocally(); syncView = 'signin'; renderSyncDialog();
     } })
+  );
+}
+
+// The original sync-key option, kept for anyone already using it.
+function renderKeyJoin(body, status, say) {
+  const input = el('input', { type: 'text', placeholder: 'XXXXX-XXXXX-XXXXX-XXXXX-XXXXX', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Sync key' });
+  const connect = el('button', { class: 'btn primary', text: 'Connect', onclick: async () => {
+    const phrase = formatPhrase(input.value);
+    if (cleanPhrase(phrase).length !== 25) return say('A sync key has 25 letters and numbers.', 'err');
+    say('Checking…');
+    try {
+      syncCrypto = await deriveSyncCrypto(phrase);
+      const remote = await fetchVault();
+      if (!remote) { syncCrypto = null; return say('No data found for that key. Check it and try again.', 'err'); }
+      await joinSync({ mode: 'key', phrase });
+      toast('Connected — this device is now synced ☁');
+      renderSyncDialog();
+    } catch (err) {
+      syncCrypto = null;
+      say(err.name === 'OperationError' ? "That key doesn't match the saved data." : `Couldn't connect (${err.message || err}).`, 'err');
+    }
+  } });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') connect.click(); });
+  fillKids(body, 
+    el('p', { text: 'A sync key keeps your data end-to-end encrypted with no account. Enter a key from another device, or create a new one.' }),
+    el('div', { class: 'sync-row' }, input, connect),
+    status,
+    el('button', { class: 'btn', text: 'Create a new sync key', onclick: async () => {
+      sync = { mode: 'key', phrase: newSyncPhrase(), version: 0, lastSync: 0, fresh: true };
+      syncCrypto = null;
+      saveSyncConfig();
+      showKey = true;
+      renderSyncDialog();
+      await syncNow();
+    } }),
+    el('button', { class: 'link-btn', text: '← Sign in with email instead', onclick: () => { syncView = 'signin'; renderSyncDialog(); } })
   );
 }
 
@@ -2983,6 +3208,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) sche
 window.addEventListener('online', () => scheduleSync(500));
 setInterval(() => { if (!document.hidden) syncNow(); }, 60_000);
 if (sync) { setSyncStatus('idle', ''); scheduleSync(300); }
+adoptSessionFromLink();
+window.addEventListener('hashchange', adoptSessionFromLink);
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   // updateViaCache 'none': always fetch sw.js fresh so new versions are noticed.
