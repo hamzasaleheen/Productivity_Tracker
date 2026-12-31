@@ -97,6 +97,11 @@ A clock app where **timers feed stopwatches that never reset on their own**.
   *Use a sync key instead* for an end-to-end encrypted key. (Uploaded
   ringtones and per-device settings like the background theme stay on
   each device.)
+- **Leaderboard:** to the right of the clock (below it on phones). Signed-in
+  users pick a display name and see everyone's lock-in time and commitment
+  for today, with a green dot for anyone studying right now. Only the
+  display name and today's numbers are shared — never your email. Use the
+  ⋯ menu to change your name or hide yourself.
 - **Export backup / Import backup** at the bottom saves your data to a JSON
   file and loads it back.
 

@@ -64,7 +64,7 @@ function setPomodoroLength(t, min) {
 }
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2027.01.02';
+const APP_VERSION = '2027.01.03';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -2824,6 +2824,7 @@ async function joinSync(config) {
     applySynced(mergeStates(local, remote.state));
   }
   await syncNow();
+  if (config.mode === 'account') setTimeout(refreshBoard, 0);
 }
 
 function signOutLocally(message) {
@@ -2833,6 +2834,7 @@ function signOutLocally(message) {
   saveSyncConfig();
   setSyncStatus(message ? 'err' : 'idle', message || '');
   if (wasAccount && token) authCall('logout', null, { token }).catch(() => {});
+  if (typeof renderBoard === 'function') setTimeout(refreshBoard, 0);
 }
 
 // Links from emails (confirm sign-up, reset password) come back with the
@@ -3210,6 +3212,158 @@ setInterval(() => { if (!document.hidden) syncNow(); }, 60_000);
 if (sync) { setSyncStatus('idle', ''); scheduleSync(300); }
 adoptSessionFromLink();
 window.addEventListener('hashchange', adoptSessionFromLink);
+
+// ---------------------------------------------------------------------------
+// Leaderboard: today's lock-in time and commitment for everyone signed in.
+// Only a chosen display name and today's numbers are shared — never emails.
+
+const board = { rows: [], fetchedAt: 0, name: null, hidden: false, error: '', busy: false, menu: false, editing: false, lastWorking: null };
+const BOARD_STALE_MS = 3 * 60_000; // a "studying now" flag older than this is ignored
+
+const boardEl = $('#board');
+const signedIn = () => sync?.mode === 'account' && !!sync.session;
+
+function myStats(now = Date.now()) {
+  const today = dayKey(now);
+  return { p_day: today, p_work: Math.min(86_400_000, Math.round(dayWork(today))), p_commitment: Math.min(86_400_000, state.commitments[today] || 0), p_working: !!anyWorking(now) };
+}
+
+async function publishStats(extra = {}) {
+  const rows = await accountFetch('rpc/publish_stats', { method: 'POST', body: JSON.stringify({ ...myStats(), ...extra }) });
+  const me = Array.isArray(rows) ? rows[0] : null;
+  board.name = me ? me.display_name : '';
+  board.hidden = !!me?.hidden;
+  board.lastWorking = myStats().p_working;
+}
+
+async function fetchBoard() {
+  const today = dayKey(Date.now());
+  board.rows = await accountFetch(`leaderboard?select=display_name,work_ms,commitment_ms,working,updated_at&day=eq.${today}&order=work_ms.desc&limit=100`);
+  board.fetchedAt = Date.now();
+}
+
+async function refreshBoard() {
+  if (!signedIn()) { board.name = null; board.rows = []; renderBoard(); return; }
+  if (board.busy) return;
+  board.busy = true;
+  try {
+    await publishStats();
+    if (board.name) await fetchBoard();
+    board.error = '';
+  } catch (err) {
+    if (err instanceof SignedOut) signOutLocally('Signed out — sign in again to keep syncing');
+    else board.error = navigator.onLine === false ? 'Offline — showing the last update' : "Couldn't load the leaderboard. Retrying soon.";
+  } finally {
+    board.busy = false;
+    renderBoard();
+  }
+}
+
+/** The numbers to show for a row right now (your own row uses this device's live numbers). */
+function liveRow(r, now = Date.now()) {
+  if (r.display_name === board.name) {
+    const s = myStats(now);
+    return { name: r.display_name, work: s.p_work, commitment: s.p_commitment, working: s.p_working, me: true };
+  }
+  const fresh = now - new Date(r.updated_at).getTime() < BOARD_STALE_MS + (now - board.fetchedAt);
+  const working = r.working && fresh;
+  const extra = working ? Math.min(BOARD_STALE_MS, now - board.fetchedAt) : 0;
+  return { name: r.display_name, work: Math.min(86_400_000, Number(r.work_ms) + extra), commitment: Number(r.commitment_ms), working, me: false };
+}
+
+function renderBoard() {
+  if (!boardEl) return;
+  const head = (...extra) => el('div', { class: 'board-head' }, el('h2', { text: '🏆 Today' }), ...extra);
+  const openSync = () => { syncView = 'signin'; renderSyncDialog(); syncDialog.showModal(); };
+
+  if (!signedIn()) {
+    fillKids(boardEl, head(),
+      el('p', { class: 'board-note', text: sync?.mode === 'key' ? 'The leaderboard needs an account. Sign in with email to join.' : 'See how everyone\'s studying today and compete with friends.' }),
+      el('button', { class: 'btn primary', text: sync?.mode === 'key' ? 'Sign in with email' : 'Sign in to join', onclick: openSync }));
+    return;
+  }
+  if (board.name === null) {
+    fillKids(boardEl, head(), el('p', { class: 'board-note', text: board.error || 'Loading…' }));
+    return;
+  }
+  if (!board.name || board.editing) {
+    const input = el('input', { type: 'text', maxlength: '24', placeholder: 'e.g. Hamza', 'aria-label': 'Display name', value: board.name || '' });
+    const status = el('p', { class: 'board-note err', role: 'status' });
+    const join = el('button', { class: 'btn primary', text: board.name ? 'Save' : 'Join', onclick: async () => {
+      const name = input.value.trim().replace(/\s+/g, ' ');
+      if (name.length < 2) { status.textContent = 'Use 2 to 24 characters.'; return; }
+      join.disabled = true;
+      try {
+        await publishStats({ p_name: name });
+        board.editing = false;
+        await fetchBoard();
+        renderBoard();
+      } catch (err) {
+        join.disabled = false;
+        status.textContent = /409/.test(err.message) ? 'That name is taken — try another.' : /400/.test(err.message) ? 'Use 2 to 24 characters.' : "Couldn't save. Check your connection.";
+      }
+    } });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') join.click(); if (e.key === 'Escape' && board.name) { board.editing = false; renderBoard(); } });
+    fillKids(boardEl, head(),
+      el('p', { class: 'board-note', text: board.name ? 'Change your leaderboard name:' : 'Pick a name for the leaderboard. Others see this name with today\'s lock-in time and commitment — never your email.' }),
+      el('div', { class: 'sync-row' }, input, join),
+      status,
+      board.name ? el('button', { class: 'link-btn', text: 'Cancel', onclick: () => { board.editing = false; renderBoard(); } }) : null);
+    return;
+  }
+
+  const now = Date.now();
+  let rows = board.rows.map((r) => liveRow(r, now));
+  if (!rows.some((r) => r.me)) rows.push(liveRow({ display_name: board.name }, now));
+  rows.sort((a, b) => b.work - a.work);
+  const medal = ['🥇', '🥈', '🥉'];
+  const menuBtn = el('button', { class: 'btn ghost board-menu-btn', 'aria-label': 'Leaderboard options', 'aria-expanded': String(board.menu), text: '⋯', onclick: () => { board.menu = !board.menu; renderBoard(); } });
+  fillKids(boardEl, 
+    head(el('span', { class: 'board-count', text: `${rows.length} ${rows.length === 1 ? 'person' : 'people'}` }), menuBtn),
+    board.menu ? el('div', { class: 'board-menu' },
+      el('button', { class: 'btn', text: 'Change name', onclick: () => { board.menu = false; board.editing = true; renderBoard(); } }),
+      el('button', { class: 'btn', text: board.hidden ? 'Show me to others' : 'Hide me from others', onclick: async () => {
+        board.menu = false;
+        try { await publishStats({ p_hidden: !board.hidden }); toast(board.hidden ? 'You\'re hidden from the leaderboard' : 'You\'re back on the leaderboard', { ms: 2500 }); } catch { toast("Couldn't change that. Check your connection."); }
+        renderBoard();
+      } })) : null,
+    board.hidden ? el('p', { class: 'board-note', text: '🙈 You\'re hidden — only you can see your row.' }) : null,
+    el('ol', { class: 'board-list' }, rows.map((r, i) => {
+      const pct = r.commitment ? Math.min(100, (r.work / r.commitment) * 100) : 0;
+      const met = r.commitment && r.work >= r.commitment;
+      return el('li', { class: `board-row${r.me ? ' me' : ''}${met ? ' met' : ''}`, 'data-name': r.name },
+        el('span', { class: 'board-rank', text: medal[i] || String(i + 1) }),
+        el('div', { class: 'board-who' },
+          el('div', { class: 'board-name' }, r.working ? el('span', { class: 'board-live', title: 'Studying now' }) : null, el('span', { text: r.name }), r.me ? el('small', { text: 'you' }) : null),
+          el('div', { class: 'board-bar', title: r.commitment ? `${Math.round(pct)}% of ${fmtHM(r.commitment)}` : 'No commitment today' }, el('i', { style: `width:${pct}%` })),
+          el('div', { class: 'board-commit', text: r.commitment ? `${met ? '✓ ' : ''}Commitment ${fmtHM(r.commitment)}` : 'No commitment set' })),
+        el('span', { class: 'board-time', 'data-live': '', text: fmtClock(r.work, { alwaysHours: true }) }));
+    })),
+    board.error ? el('p', { class: 'board-note err', text: board.error }) : null
+  );
+}
+
+/** Keep the live numbers moving between refreshes. */
+function tickBoard() {
+  if (!boardEl || !board.name || board.editing || !signedIn()) return;
+  const now = Date.now();
+  const byName = new Map(board.rows.map((r) => [r.display_name, r]));
+  for (const li of boardEl.querySelectorAll('.board-row')) {
+    const r = liveRow(byName.get(li.dataset.name) || { display_name: li.dataset.name }, now);
+    if (!r.working && !r.me) continue;
+    li.querySelector('[data-live]').textContent = fmtClock(r.work, { alwaysHours: true });
+    const pct = r.commitment ? Math.min(100, (r.work / r.commitment) * 100) : 0;
+    li.querySelector('.board-bar i').style.width = `${pct}%`;
+  }
+  // Starting or stopping a timer updates everyone's view within a few seconds.
+  const working = !!anyWorking(now);
+  if (board.lastWorking !== null && working !== board.lastWorking) { board.lastWorking = working; setTimeout(refreshBoard, 1500); }
+}
+
+setInterval(tickBoard, 1000);
+setInterval(() => { if (!document.hidden) refreshBoard(); }, 60_000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshBoard(); });
+refreshBoard();
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   // updateViaCache 'none': always fetch sw.js fresh so new versions are noticed.
