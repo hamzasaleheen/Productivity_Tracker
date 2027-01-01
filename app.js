@@ -91,7 +91,7 @@ function setPomodoroPreset(t, p) {
 const setPomodoroLength = (t, min) => setPomodoroPreset(t, { workMs: min * 60_000, restMs: 0, reps: 1 });
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2027.01.07';
+const APP_VERSION = '2027.01.08';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -1136,20 +1136,39 @@ function subjectTreeRows(list = state.sessions) {
     g.direct.push(x);
   }
   const rows = [];
-  const walk = (g, depth) => {
+  const walk = (g, depth, parentKey) => {
     const kids = [...g.kids.values()].map((k) => ({ ...k, ...stat(k.list) })).sort((a, b) => b.work - a.work);
     for (const k of kids) {
-      rows.push([el('span', { class: depth ? 'tree-sub' : 'tree-cat', style: `--d:${depth}`, text: `${k.folder && !depth ? '📁 ' : ''}${k.name}` }), `${k.sessions}`, fmtHM(k.work), fmtFocus(k.focus)]);
-      walk(k, depth + 1);
-      if (k.kids.size && k.direct.length) {
+      const key = `${parentKey}/${k.key}`;
+      const label = `${k.folder && !depth ? '📁 ' : ''}${k.name}`;
+      const cls = depth ? 'tree-sub' : 'tree-cat';
+      // Folders with something inside open and close; they start closed.
+      const open = openFolders.has(key);
+      const name = k.kids.size
+        ? el('button', {
+            type: 'button', class: `tree-toggle ${cls}`, style: `--d:${depth}`, 'aria-expanded': String(open),
+            title: open ? 'Hide what\'s inside' : 'Show what\'s inside',
+            onclick: () => { if (open) openFolders.delete(key); else openFolders.add(key); saveOpenFolders(); renderDashboard(); },
+          }, el('span', { class: 'tree-caret', 'aria-hidden': 'true', text: '▸' }), label)
+        : el('span', { class: `${cls} tree-leaf`, style: `--d:${depth}`, text: label });
+      rows.push([name, `${k.sessions}`, fmtHM(k.work), fmtFocus(k.focus)]);
+      if (!k.kids.size || !open) continue;
+      walk(k, depth + 1, key);
+      if (k.direct.length) {
         const st = stat(k.direct);
-        rows.push([el('span', { class: 'tree-sub muted', style: `--d:${depth + 1}`, text: 'No subcategory' }), `${st.sessions}`, fmtHM(st.work), fmtFocus(st.focus)]);
+        rows.push([el('span', { class: 'tree-sub tree-leaf muted', style: `--d:${depth + 1}`, text: 'No subcategory' }), `${st.sessions}`, fmtHM(st.work), fmtFocus(st.focus)]);
       }
     }
   };
-  walk(root, 0);
+  walk(root, 0, '');
   return rows;
 }
+
+// Which folders are open in the subjects table (this device only).
+const OPEN_FOLDERS_KEY = STORAGE_KEY + ':open-folders';
+let openFolders = new Set();
+try { openFolders = new Set(JSON.parse(localStorage.getItem(OPEN_FOLDERS_KEY) || '[]')); } catch {}
+const saveOpenFolders = () => { try { localStorage.setItem(OPEN_FOLDERS_KEY, JSON.stringify([...openFolders])); } catch {} };
 
 /** "Edit" for a logged session; "Add details" when its check-in was skipped. */
 function sessionEditBtn(x) {

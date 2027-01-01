@@ -107,7 +107,8 @@ A clock app where **timers feed stopwatches that never reset on their own**.
   deeper subcategories inside those (up to six levels). Create them
   right there with **+ Category** / **+ Subcategory**; **Edit** renames or
   deletes them. Your last few picks appear under *Recent* for one click. The
-  dashboard shows each category's total with its subcategories under it.
+  dashboard shows each category's total; tap a folder to open it and
+  see the subcategories inside, and tap again to close it.
 - **Under a minute isn't logged:** a timer finished or ended in under a
   minute creates no session or check-in and adds no time.
 - **Edit past sessions:** on the dashboard's Sessions list, tap **Edit** (or
