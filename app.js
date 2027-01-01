@@ -21,6 +21,8 @@
 const STORAGE_KEY = 'linked-clock-v1';
 const PRESET_MINUTES = [5, 10, 15, 20, 25, 30, 45, 60];
 const POMODORO_MINUTES = [25, 50, 90];
+const CAT_MAX_DEPTH = 6; // category › subcategory › … levels
+const MIN_SESSION_MS = 60_000; // shorter runs aren't logged as sessions
 
 // "Extra study" is a count-up stopwatch built on the timer machinery: a
 // timer so long it never really ends, linked to every stopwatch.
@@ -89,7 +91,7 @@ function setPomodoroPreset(t, p) {
 const setPomodoroLength = (t, min) => setPomodoroPreset(t, { workMs: min * 60_000, restMs: 0, reps: 1 });
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2027.01.06';
+const APP_VERSION = '2027.01.07';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -187,19 +189,19 @@ function normalize(raw) {
       focusScale: 10,
       place: String(x.place ?? '').trim().slice(0, 40),
       subject: String(x.subject ?? '').trim().slice(0, 60),
-      ...(typeof x.catId === 'string' && x.catId ? { catId: x.catId } : {}),
-      ...(typeof x.subId === 'string' && x.subId ? { subId: x.subId } : {}),
+      // catPath: category ids from the top folder down (older saves had catId/subId).
+      ...((() => {
+        const path = Array.isArray(x.catPath) ? x.catPath : [x.catId, x.subId];
+        const ids = path.filter((id) => typeof id === 'string' && id).slice(0, CAT_MAX_DEPTH);
+        return ids.length ? { catPath: ids } : {};
+      })()),
       editedAt: Number(x.editedAt) || 0,
     }));
   const catName = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
-  s.categories = (Array.isArray(raw.categories) ? raw.categories : [])
+  const catTree = (list, depth) => (depth >= CAT_MAX_DEPTH || !Array.isArray(list) ? [] : list)
     .filter((c) => c && typeof c.id === 'string' && catName(c.name))
-    .map((c) => ({
-      id: c.id, name: catName(c.name), updatedAt: Number(c.updatedAt) || 0,
-      subs: (Array.isArray(c.subs) ? c.subs : [])
-        .filter((x) => x && typeof x.id === 'string' && catName(x.name))
-        .map((x) => ({ id: x.id, name: catName(x.name), updatedAt: Number(x.updatedAt) || 0 })),
-    }));
+    .map((c) => ({ id: c.id, name: catName(c.name), updatedAt: Number(c.updatedAt) || 0, subs: catTree(c.subs, depth + 1) }));
+  s.categories = catTree(raw.categories, 0);
   for (const [k, v] of Object.entries(raw.distractions && typeof raw.distractions === 'object' ? raw.distractions : {})) {
     const n = Math.max(0, Math.floor(Number(v) || 0));
     if (isDay(k) && n) s.distractions[k] = n;
@@ -1079,12 +1081,23 @@ const avgFocus = (list) => {
 };
 const fmtFocus = (v) => (v == null ? '—' : `${v.toFixed(1)} / 10 ${focusLevel(v)[1]}`);
 
-/** "Category › Subcategory" for a session, using today's names (falls back to the name saved with it). */
+/** The category nodes along a path of ids, or null if any is gone. */
+function resolvePath(path) {
+  const nodes = [];
+  let list = state.categories;
+  for (const id of path || []) {
+    const n = list.find((v) => v.id === id);
+    if (!n) return null;
+    nodes.push(n);
+    list = n.subs;
+  }
+  return nodes;
+}
+
+/** "Category › Sub › …" for a session, using today's names (falls back to the name saved with it). */
 function subjectLabel(x) {
-  const c = x.catId && state.categories.find((v) => v.id === x.catId);
-  if (!c) return x.subject || '';
-  const sub = x.subId && c.subs.find((v) => v.id === x.subId);
-  return sub ? `${c.name} › ${sub.name}` : c.name;
+  const nodes = x.catPath && resolvePath(x.catPath);
+  return nodes && nodes.length ? nodes.map((n) => n.name).join(' › ') : (x.subject || '');
 }
 
 function placeStats(field = 'place', list = state.sessions) {
@@ -1106,37 +1119,35 @@ function placeStats(field = 'place', list = state.sessions) {
   }));
 }
 
-/** Subjects as a folder tree: each category's total, then its subcategories under it. */
+/** Subjects as a folder tree: each category's total, with its subcategories (at any depth) under it. */
 function subjectTreeRows(list = state.sessions) {
   const stat = (xs) => ({ sessions: xs.length, work: xs.reduce((a, x) => a + x.workMs, 0), focus: avgFocus(xs) });
-  const groups = new Map(); // key -> { name, folder, list, subs: Map }
+  const root = { kids: new Map(), list: [], direct: [] };
   for (const x of list) {
-    const c = x.catId && state.categories.find((v) => v.id === x.catId);
-    const name = c ? c.name : x.subject;
-    if (!name) continue;
-    const key = c ? `id:${c.id}` : `t:${name.toLowerCase()}`;
-    const g = groups.get(key) || { name, folder: !!c, list: [], subs: new Map() };
-    g.list.push(x);
-    const sub = c && x.subId && c.subs.find((v) => v.id === x.subId);
-    if (sub) {
-      const sg = g.subs.get(sub.id) || { name: sub.name, list: [] };
-      sg.list.push(x);
-      g.subs.set(sub.id, sg);
+    const nodes = x.catPath && resolvePath(x.catPath);
+    const chain = nodes && nodes.length ? nodes.map((n) => ({ key: `id:${n.id}`, name: n.name, folder: true })) : (x.subject ? [{ key: `t:${x.subject.toLowerCase()}`, name: x.subject, folder: false }] : []);
+    if (!chain.length) continue;
+    let g = root;
+    for (const c of chain) {
+      if (!g.kids.has(c.key)) g.kids.set(c.key, { name: c.name, folder: c.folder, kids: new Map(), list: [], direct: [] });
+      g = g.kids.get(c.key);
+      g.list.push(x);
     }
-    groups.set(key, g);
+    g.direct.push(x);
   }
   const rows = [];
-  for (const g of [...groups.values()].map((g) => ({ ...g, ...stat(g.list) })).sort((a, b) => b.work - a.work)) {
-    rows.push([el('span', { class: 'tree-cat', text: `${g.folder ? '📁 ' : ''}${g.name}` }), `${g.sessions}`, fmtHM(g.work), fmtFocus(g.focus)]);
-    const subs = [...g.subs.values()].map((sg) => ({ ...sg, ...stat(sg.list) })).sort((a, b) => b.work - a.work);
-    const loose = g.list.length - subs.reduce((a, sg) => a + sg.sessions, 0);
-    for (const sg of subs) rows.push([el('span', { class: 'tree-sub', text: sg.name }), `${sg.sessions}`, fmtHM(sg.work), fmtFocus(sg.focus)]);
-    if (subs.length && loose) {
-      const xs = g.list.filter((x) => !x.subId || !g.subs.has(x.subId));
-      const st = stat(xs);
-      rows.push([el('span', { class: 'tree-sub muted', text: 'No subcategory' }), `${st.sessions}`, fmtHM(st.work), fmtFocus(st.focus)]);
+  const walk = (g, depth) => {
+    const kids = [...g.kids.values()].map((k) => ({ ...k, ...stat(k.list) })).sort((a, b) => b.work - a.work);
+    for (const k of kids) {
+      rows.push([el('span', { class: depth ? 'tree-sub' : 'tree-cat', style: `--d:${depth}`, text: `${k.folder && !depth ? '📁 ' : ''}${k.name}` }), `${k.sessions}`, fmtHM(k.work), fmtFocus(k.focus)]);
+      walk(k, depth + 1);
+      if (k.kids.size && k.direct.length) {
+        const st = stat(k.direct);
+        rows.push([el('span', { class: 'tree-sub muted', style: `--d:${depth + 1}`, text: 'No subcategory' }), `${st.sessions}`, fmtHM(st.work), fmtFocus(st.focus)]);
+      }
     }
-  }
+  };
+  walk(root, 0);
   return rows;
 }
 
@@ -2199,15 +2210,34 @@ function toast(message, { ms = 8000, onClose } = {}) {
   setTimeout(() => node.remove(), ms);
 }
 
+/** Take a too-short run's work time back off the day's total and its stopwatches. */
+function uncreditShortRun(t, workMs) {
+  if (!workMs) return;
+  const k = dayKey(Date.now());
+  const d = state.log[k];
+  if (d) {
+    d.workMs = Math.max(0, d.workMs - workMs);
+    if (!d.workMs && !d.setAt) delete state.log[k];
+  }
+  for (const id of t.stopwatchIds) {
+    const w = findStopwatch(id);
+    if (w) w.totalMs = Math.max(0, w.totalMs - workMs);
+  }
+}
+
 function announceFinished(t, { workMs = t.reps * t.workMs, restMs = (t.reps - 1) * t.restMs, early = false } = {}) {
   const names = (ids) => ids.map(findStopwatch).filter(Boolean).map((w) => w.name).join(', ');
   const work = names(t.stopwatchIds);
   const rest = names(t.restStopwatchIds);
+  // Runs under a minute aren't logged: no session, no check-in, no time on the totals.
+  const tooShort = workMs < MIN_SESSION_MS;
+  if (tooShort) { uncreditShortRun(t, workMs); render(); }
   let msg = `"${t.name}" finished${early ? ' early' : ''}`;
-  if (isExtra(t)) msg += ` — +${fmtDuration(workMs)} on the lock-in totals${work ? ` and ${work}` : ''}`;
+  if (tooShort) msg += ' — under a minute, so it wasn\'t logged';
+  else if (isExtra(t)) msg += ` — +${fmtDuration(workMs)} on the lock-in totals${work ? ` and ${work}` : ''}`;
   else if (work) msg += ` — +${fmtDuration(workMs)} on ${work}`;
   else msg += ` — +${fmtDuration(workMs)} locked in`;
-  if (rest && t.restMs && restMs > 0) msg += `; +${fmtDuration(restMs)} rest on ${rest}`;
+  if (!tooShort && rest && t.restMs && restMs > 0) msg += `; +${fmtDuration(restMs)} rest on ${rest}`;
   // The ringtone was normally booked ahead on the audio clock; play it now only if not.
   const b = booked.get(t.id);
   let stop;
@@ -2226,6 +2256,7 @@ function announceFinished(t, { workMs = t.reps * t.workMs, restMs = (t.reps - 1)
   }
   document.querySelector(`[data-timer="${CSS.escape(t.id)}"]`)?.classList.add('ringing');
   ringHero();
+  if (tooShort) { saveState(); return; }
   const session = { id: uid(), timerName: t.name, end: Date.now(), workMs, focus: null, focusScale: 10, place: '', subject: '' };
   state.sessions.push(session);
   saveState();
@@ -2280,50 +2311,39 @@ function paintFocus() {
 }
 focusSlider.addEventListener('input', paintFocus);
 
-// ---- "What did you study?" picker: categories (folders) and their subcategories.
-const pick = { catId: null, subId: null, editing: false, adding: null, renaming: null };
+// ---- "What did you study?" picker: categories as folders, nested to any depth.
+const pick = { path: [], editing: false, adding: null, renaming: null };
 
-const findCat = (id) => state.categories.find((c) => c.id === id);
+const listAt = (level) => (level === 0 ? state.categories : resolvePath(pick.path.slice(0, level))?.at(-1)?.subs || []);
 function touchCats() { commit(); } // saves, syncs and refreshes the dashboard
 
-function addCategory(name) {
-  const c = { id: uid(), name, updatedAt: Date.now(), subs: [] };
-  state.categories.push(c);
+function addNode(level, name) {
+  const n = { id: uid(), name, updatedAt: Date.now(), subs: [] };
+  listAt(level).push(n);
+  pick.path = [...pick.path.slice(0, level), n.id];
   touchCats();
-  return c;
-}
-function addSub(cat, name) {
-  const x = { id: uid(), name, updatedAt: Date.now() };
-  cat.subs.push(x);
-  cat.updatedAt = cat.updatedAt || Date.now();
-  touchCats();
-  return x;
 }
 function renameItem(item, name) { item.name = name; item.updatedAt = Date.now(); touchCats(); }
-function deleteCategory(c) {
-  state.categories = state.categories.filter((v) => v !== c);
-  state.deleted[c.id] = Date.now();
-  c.subs.forEach((x) => { state.deleted[x.id] = Date.now(); });
+function deleteNode(level, n) {
+  const list = listAt(level);
+  list.splice(list.indexOf(n), 1);
+  const bury = (v) => { state.deleted[v.id] = Date.now(); v.subs.forEach(bury); };
+  bury(n);
+  if (pick.path[level] === n.id) pick.path = pick.path.slice(0, level);
   touchCats();
 }
-function deleteSub(c, x) {
-  c.subs = c.subs.filter((v) => v !== x);
-  state.deleted[x.id] = Date.now();
-  touchCats();
-}
+const countNested = (n) => n.subs.reduce((a, v) => a + 1 + countNested(v), 0);
 
-/** The last few category › subcategory picks, for one-click reuse. */
+/** The last few picks, for one-click reuse. */
 function recentPicks() {
   const seen = new Set(), out = [];
   for (const x of [...state.sessions].sort((a, b) => b.end - a.end)) {
-    const c = x.catId && findCat(x.catId);
-    if (!c) continue;
-    const sub = x.subId ? c.subs.find((v) => v.id === x.subId) : null;
-    if (x.subId && !sub) continue;
-    const key = `${c.id}/${sub?.id || ''}`;
-    if (seen.has(key) || (reviewing && x.id === reviewing.id)) continue;
+    const nodes = x.catPath && resolvePath(x.catPath);
+    if (!nodes?.length || (reviewing && x.id === reviewing.id)) continue;
+    const key = x.catPath.join('/');
+    if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ c, sub });
+    out.push({ path: [...x.catPath], label: nodes.map((n) => n.name).join(' › ') });
     if (out.length === 3) break;
   }
   return out;
@@ -2331,75 +2351,78 @@ function recentPicks() {
 
 function renderSubjectPicker() {
   const box = $('#subject-picker');
-  const cat = pick.catId && findCat(pick.catId);
-  if (!cat) { pick.catId = null; pick.subId = null; }
-  if (cat && pick.subId && !cat.subs.some((v) => v.id === pick.subId)) pick.subId = null;
+  // Drop any part of the chosen path that no longer exists.
+  const chosen = [];
+  for (const id of pick.path) { if (!resolvePath([...chosen, id])) break; chosen.push(id); }
+  pick.path = chosen;
+  const nodes = resolvePath(pick.path) || [];
   $('#subject-edit').textContent = pick.editing ? 'Done' : 'Edit';
   $('#subject-edit').hidden = !state.categories.length;
 
+  const reset = () => { pick.adding = null; pick.renaming = null; renderSubjectPicker(); };
   // An inline text box for adding or renaming.
   const nameBox = (placeholder, initial, onSave) => {
     const input = el('input', { type: 'text', maxlength: '40', placeholder, value: initial || '', 'aria-label': placeholder });
     const save = () => {
       const name = input.value.trim().replace(/\s+/g, ' ');
       if (!name) { input.focus(); return; }
-      onSave(name);
       pick.adding = null; pick.renaming = null;
+      onSave(name);
       renderSubjectPicker();
     };
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); save(); }
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); pick.adding = null; pick.renaming = null; renderSubjectPicker(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); reset(); }
     });
     setTimeout(() => input.focus(), 0);
     return el('span', { class: 'pick-input' }, input,
       el('button', { type: 'button', class: 'btn primary', text: initial ? 'Save' : 'Add', onclick: save }),
-      el('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: () => { pick.adding = null; pick.renaming = null; renderSubjectPicker(); } }));
+      el('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: reset }));
   };
 
-  const chip = (item, { active, icon, onPick, onDelete, deleteMsg }) => {
-    if (pick.renaming === item.id) return nameBox('New name', item.name, (name) => renameItem(item, name));
+  const chip = (n, level) => {
+    if (pick.renaming === n.id) return nameBox('New name', n.name, (name) => renameItem(n, name));
+    const icon = level === 0 ? '📁 ' : '';
     if (pick.editing) {
+      const inside = countNested(n);
       return el('span', { class: 'pick-chip editing' },
-        el('button', { type: 'button', class: 'btn', title: 'Rename', text: `${icon}${item.name} ✎`, onclick: () => { pick.renaming = item.id; pick.adding = null; renderSubjectPicker(); } }),
-        el('button', { type: 'button', class: 'pick-x', 'aria-label': `Delete ${item.name}`, title: 'Delete', text: '×', onclick: () => { if (confirm(deleteMsg)) { onDelete(); renderSubjectPicker(); } } }));
+        el('button', { type: 'button', class: 'btn', title: 'Rename', text: `${icon}${n.name} ✎`, onclick: () => { pick.renaming = n.id; pick.adding = null; renderSubjectPicker(); } }),
+        el('button', { type: 'button', class: 'pick-x', 'aria-label': `Delete ${n.name}`, title: 'Delete', text: '×', onclick: () => {
+          if (confirm(`Delete "${n.name}"${inside ? ` and the ${inside} categor${inside === 1 ? 'y' : 'ies'} inside it` : ''}? Past sessions keep their time under the old name.`)) { deleteNode(level, n); renderSubjectPicker(); }
+        } }));
     }
-    return el('button', { type: 'button', class: `btn pick-chip${active ? ' active' : ''}`, 'aria-pressed': String(!!active), text: `${icon}${item.name}`, onclick: onPick });
+    const active = pick.path[level] === n.id;
+    return el('button', {
+      type: 'button', class: `btn pick-chip${active ? ' active' : ''}${n.subs.length ? ' has-subs' : ''}`, 'aria-pressed': String(active),
+      text: `${icon}${n.name}${n.subs.length ? ' ›' : ''}`,
+      onclick: () => { pick.path = active ? pick.path.slice(0, level) : [...pick.path.slice(0, level), n.id]; pick.adding = null; renderSubjectPicker(); },
+    });
   };
+
+  // One row per level: the top categories, then what's inside each chosen one.
+  const rows = [];
+  for (let level = 0; level <= nodes.length && level < CAT_MAX_DEPTH; level++) {
+    const parent = level ? nodes[level - 1] : null;
+    const list = level ? parent.subs : state.categories;
+    const addLabel = level === 0 ? (list.length ? '+ Category' : '+ Add your first category') : '+ Subcategory';
+    const row = el('div', { class: 'pick-row', role: 'group', 'aria-label': parent ? `Inside ${parent.name}` : 'Category' },
+      list.map((n) => chip(n, level)),
+      pick.adding === level
+        ? nameBox(level ? `New in ${parent.name}` : 'New category, e.g. Data science', '', (name) => addNode(level, name))
+        : el('button', { type: 'button', class: 'btn ghost pick-add', text: addLabel, onclick: () => { pick.adding = level; pick.renaming = null; renderSubjectPicker(); } }));
+    rows.push(level ? el('div', { class: 'pick-subs', style: `--lvl:${level}` }, el('span', { class: 'pick-label', text: `Inside ${level === 1 ? '📁 ' : ''}${parent.name}` }), row) : row);
+  }
 
   const recents = pick.editing ? [] : recentPicks();
-  const trail = cat ? `${cat.name}${pick.subId ? ` › ${cat.subs.find((v) => v.id === pick.subId).name}` : ''}` : '';
-
+  const trail = nodes.map((n) => n.name).join(' › ');
   fillKids(box,
     recents.length ? el('div', { class: 'pick-recent' }, el('span', { class: 'pick-label', text: 'Recent' }),
-      recents.map(({ c, sub }) => el('button', {
-        type: 'button', class: `btn pick-recent-btn${pick.catId === c.id && (pick.subId || null) === (sub?.id || null) ? ' active' : ''}`,
-        text: sub ? `${c.name} › ${sub.name}` : c.name,
-        onclick: () => { pick.catId = c.id; pick.subId = sub?.id || null; renderSubjectPicker(); },
+      recents.map((r) => el('button', {
+        type: 'button', class: `btn pick-recent-btn${r.path.join('/') === pick.path.join('/') ? ' active' : ''}`, text: r.label,
+        onclick: () => { pick.path = [...r.path]; renderSubjectPicker(); },
       }))) : null,
-    el('div', { class: 'pick-row', role: 'group', 'aria-label': 'Category' },
-      state.categories.map((c) => chip(c, {
-        active: c.id === pick.catId, icon: '📁 ',
-        onPick: () => { if (pick.catId === c.id) { pick.catId = null; pick.subId = null; } else { pick.catId = c.id; pick.subId = null; } pick.adding = null; renderSubjectPicker(); },
-        onDelete: () => deleteCategory(c),
-        deleteMsg: `Delete the "${c.name}" category and its ${c.subs.length} subcategor${c.subs.length === 1 ? 'y' : 'ies'}? Past sessions keep their time under the old name.`,
-      })),
-      pick.adding === 'cat'
-        ? nameBox('New category, e.g. Data science', '', (name) => { const c = addCategory(name); pick.catId = c.id; pick.subId = null; })
-        : el('button', { type: 'button', class: 'btn ghost pick-add', text: state.categories.length ? '+ Category' : '+ Add your first category', onclick: () => { pick.adding = 'cat'; pick.renaming = null; renderSubjectPicker(); } })),
-    cat ? el('div', { class: 'pick-subs', role: 'group', 'aria-label': `${cat.name} subcategories` },
-      el('span', { class: 'pick-label', text: `Inside 📁 ${cat.name}` }),
-      el('div', { class: 'pick-row' },
-        cat.subs.map((x) => chip(x, {
-          active: x.id === pick.subId, icon: '',
-          onPick: () => { pick.subId = pick.subId === x.id ? null : x.id; renderSubjectPicker(); },
-          onDelete: () => deleteSub(cat, x),
-          deleteMsg: `Delete the "${x.name}" subcategory? Past sessions keep their time under the old name.`,
-        })),
-        pick.adding === 'sub'
-          ? nameBox(`New in ${cat.name}, e.g. Pandas`, '', (name) => { const x = addSub(cat, name); pick.subId = x.id; })
-          : el('button', { type: 'button', class: 'btn ghost pick-add', text: '+ Subcategory', onclick: () => { pick.adding = 'sub'; pick.renaming = null; renderSubjectPicker(); } }))) : null,
-    el('p', { class: 'pick-trail', text: trail ? `Logging to: ${trail}` : (state.categories.length ? 'Pick a category, then a subcategory (optional).' : 'Make categories like Reading or Data science, then subcategories inside each.') })
+    ...rows,
+    el('p', { class: 'pick-trail', text: trail ? `Logging to: ${trail}` : (state.categories.length ? 'Pick a category, then go as deep as you like (optional).' : 'Make categories like Reading or Data science, then subcategories inside each.') })
   );
 }
 
@@ -2463,7 +2486,7 @@ function fillReview(mode) {
       el('button', { type: 'button', class: 'btn', text: p.name, onclick: () => { reviewForm.elements[field].value = p.name; } })
     ));
   };
-  Object.assign(pick, { catId: reviewing.catId || null, subId: reviewing.subId || null, editing: false, adding: null, renaming: null });
+  Object.assign(pick, { path: [...(reviewing.catPath || [])], editing: false, adding: null, renaming: null });
   renderSubjectPicker();
   suggest('place', '#place-chips');
   if ($('#focus-mode').hidden === false) exitFocusMode();
@@ -2528,10 +2551,9 @@ reviewForm.addEventListener('submit', (e) => {
     x.focus = f >= 1 && f <= 10 ? Math.round(f) : null;
     x.focusScale = 10;
     x.place = reviewForm.elements.place.value.trim().slice(0, 40);
-    const c = pick.catId && findCat(pick.catId);
-    const sub = c && pick.subId ? c.subs.find((v) => v.id === pick.subId) : null;
-    if (c) { x.catId = c.id; x.subject = (sub ? `${c.name} › ${sub.name}` : c.name).slice(0, 60); } else { delete x.catId; x.subject = ''; }
-    if (sub) x.subId = sub.id; else delete x.subId;
+    const nodes = resolvePath(pick.path) || [];
+    if (nodes.length) { x.catPath = nodes.map((n) => n.id); x.subject = nodes.map((n) => n.name).join(' › ').slice(0, 60); } else { delete x.catPath; x.subject = ''; }
+    delete x.catId; delete x.subId;
     x.editedAt = Date.now();
   }
   const mode = reviewMode;
@@ -3264,17 +3286,18 @@ function mergeStates(a, b) {
     return { ...((y.updatedAt || 0) > (x.updatedAt || 0) ? y : x) };
   });
   // Study categories and their subcategories: union, newest name of each, deletions carried over.
-  const mergeById = (xs, ys, inner) => {
+  const prune = (list) => list.filter((v) => !m.deleted[v.id]).map((v) => ({ ...v, subs: prune(v.subs || []) }));
+  const mergeById = (xs, ys) => {
     const yMap = new Map(ys.map((y) => [y.id, y]));
     const ids = [...xs.map((x) => x.id), ...ys.map((y) => y.id).filter((id) => !xs.some((x) => x.id === id))];
     return ids.filter((id) => !m.deleted[id]).map((id) => {
       const x = xs.find((v) => v.id === id), y = yMap.get(id);
-      if (!x || !y) return inner ? { ...(x || y), subs: (x || y).subs.filter((v) => !m.deleted[v.id]) } : { ...(x || y) };
+      if (!x || !y) return prune([x || y])[0];
       const named = (y.updatedAt || 0) > (x.updatedAt || 0) ? y : x;
-      return inner ? { ...named, subs: mergeById(x.subs, y.subs, false) } : { ...named };
+      return { ...named, subs: mergeById(x.subs || [], y.subs || []) };
     });
   };
-  m.categories = mergeById(a.categories || [], b.categories || [], true);
+  m.categories = mergeById(a.categories || [], b.categories || []);
   m.modifiedAt = Math.max(a.modifiedAt || 0, b.modifiedAt || 0);
   return normalize(m); // re-checks links and the built-in timers
 }

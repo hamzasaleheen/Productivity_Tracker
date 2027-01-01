@@ -103,10 +103,13 @@ A clock app where **timers feed stopwatches that never reset on their own**.
   display name and today's numbers are shared — never your email. Use the
   ⋯ menu to change your name or hide yourself.
 - **What you studied, as folders:** at the end of a session, pick a category
-  (like Reading or Data science), then a subcategory inside it. Create them
+  (like Reading or Data science), then a subcategory inside it, and
+  deeper subcategories inside those (up to six levels). Create them
   right there with **+ Category** / **+ Subcategory**; **Edit** renames or
   deletes them. Your last few picks appear under *Recent* for one click. The
   dashboard shows each category's total with its subcategories under it.
+- **Under a minute isn't logged:** a timer finished or ended in under a
+  minute creates no session or check-in and adds no time.
 - **Edit past sessions:** on the dashboard's Sessions list, tap **Edit** (or
   **Add details** on a session whose check-in you skipped) to change what you
   studied, focus, place, date, finish time or length, or to delete it.
