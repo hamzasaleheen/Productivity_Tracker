@@ -108,8 +108,8 @@ A clock app where **timers feed stopwatches that never reset on their own**.
   right there with **+ Category** / **+ Subcategory**; **Edit** renames or
   deletes them. Your last few picks appear under *Recent* for one click. The
   dashboard shows each main category's total; tap it to open it and see
-  what you studied inside (no times, since the folder has the total), and
-  tap again to close it. Session lists show just the last part of what
+  what you studied inside, each with its share of that folder's time (like
+  "30m · 25% of Reading"), and tap again to close it. Session lists show just the last part of what
   you studied (hover for the full path).
 - **Under a minute isn't logged:** a timer finished or ended in under a
   minute creates no session or check-in and adds no time.

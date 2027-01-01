@@ -91,7 +91,7 @@ function setPomodoroPreset(t, p) {
 const setPomodoroLength = (t, min) => setPomodoroPreset(t, { workMs: min * 60_000, restMs: 0, reps: 1 });
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2027.01.09';
+const APP_VERSION = '2027.01.10';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -809,7 +809,7 @@ function table(head, rows) {
   if (!rows.length) return [];
   return [
     el('thead', {}, el('tr', {}, head.map((h) => el('th', { text: h })))),
-    el('tbody', {}, rows.map((r) => el('tr', {}, r.map((c) => (c instanceof Node ? el('td', {}, c) : el('td', { text: c })))))),
+    el('tbody', {}, rows.map((r) => el('tr', {}, r.map((c) => (c?.span ? el('td', { colspan: c.span }, c.node) : c instanceof Node ? el('td', {}, c) : el('td', { text: c })))))),
   ];
 }
 
@@ -1143,7 +1143,14 @@ function subjectTreeRows(list = state.sessions) {
     g.direct.push(x);
   }
   const rows = [];
-  const walk = (g, depth, parentKey) => {
+  // Inside an open folder, each item shows its share of that folder's time.
+  const split = (work, parent) => {
+    const pct = parent.work ? Math.round((work / parent.work) * 100) : 0;
+    return el('span', { class: 'tree-split', title: `${fmtHM(work)} of ${parent.name}'s ${fmtHM(parent.work)}` },
+      el('span', { class: 'split-bar', 'aria-hidden': 'true' }, el('i', { style: `width:${pct}%` })),
+      el('span', { class: 'split-text', text: `${fmtHM(work)} · ${pct}% of ${parent.name}` }));
+  };
+  const walk = (g, depth, parentKey, parent) => {
     const kids = [...g.kids.values()].map((k) => ({ ...k, ...stat(k.list) })).sort((a, b) => b.work - a.work);
     for (const k of kids) {
       const key = `${parentKey}/${k.key}`;
@@ -1159,12 +1166,17 @@ function subjectTreeRows(list = state.sessions) {
           }, el('span', { class: 'tree-caret', 'aria-hidden': 'true', text: '▸' }), label)
         : el('span', { class: `${cls} tree-leaf`, style: `--d:${depth}`, text: label });
       // Totals sit on the top-level category only; opening it lists what was studied inside.
-      rows.push(depth ? [name, '', '', ''] : [name, `${k.sessions}`, fmtHM(k.work), fmtFocus(k.focus)]);
+      rows.push(depth ? [name, { span: 3, node: split(k.work, parent) }] : [name, `${k.sessions}`, fmtHM(k.work), fmtFocus(k.focus)]);
       if (!k.kids.size || !open) continue;
-      walk(k, depth + 1, key);
+      walk(k, depth + 1, key, k);
+      // Time logged to the folder itself, so the shares add up to its total.
+      if (k.direct.length) {
+        const work = k.direct.reduce((a, x) => a + x.workMs, 0);
+        rows.push([el('span', { class: 'tree-sub tree-leaf muted', style: `--d:${depth + 1}`, text: `${k.name} (general)` }), { span: 3, node: split(work, k) }]);
+      }
     }
   };
-  walk(root, 0, '');
+  walk(root, 0, '', null);
   return rows;
 }
 

@@ -654,3 +654,12 @@ dialog.wide { width: min(760px, calc(100vw - 24px)); }
 .tree-leaf { display: inline-block; padding-left: calc(var(--d, 0) * 18px + 1em + 6px); }
 .tree-leaf::before { content: none; }
 @media (prefers-reduced-motion: reduce) { .tree-caret { transition: none; } }
+
+/* A subcategory's share of its folder's time */
+.tree-split { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.85rem; white-space: nowrap; }
+.split-bar { width: 54px; height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--border) 80%, transparent); overflow: hidden; flex: none; }
+.split-bar i { display: block; height: 100%; border-radius: inherit; background: color-mix(in srgb, var(--accent) 75%, transparent); }
+@media (max-width: 600px) {
+  .tree-split { white-space: normal; font-size: 0.8rem; }
+  .split-bar { width: 40px; }
+}
