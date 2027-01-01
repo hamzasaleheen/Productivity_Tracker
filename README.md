@@ -102,6 +102,11 @@ A clock app where **timers feed stopwatches that never reset on their own**.
   for today, with a green dot for anyone studying right now. Only the
   display name and today's numbers are shared — never your email. Use the
   ⋯ menu to change your name or hide yourself.
+- **What you studied, as folders:** at the end of a session, pick a category
+  (like Reading or Data science), then a subcategory inside it. Create them
+  right there with **+ Category** / **+ Subcategory**; **Edit** renames or
+  deletes them. Your last few picks appear under *Recent* for one click. The
+  dashboard shows each category's total with its subcategories under it.
 - **Export backup / Import backup** at the bottom saves your data to a JSON
   file and loads it back.
 

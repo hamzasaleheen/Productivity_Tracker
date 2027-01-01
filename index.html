@@ -319,11 +319,10 @@
     <form method="dialog" id="review-form">
       <h3>Session complete 🎉</h3>
       <p class="sub" id="review-summary"></p>
-      <label class="field">
-        <span>What did you study?</span>
-        <input type="text" name="subject" maxlength="60" placeholder="e.g. Calculus, Biology ch. 4, essay" autocomplete="off">
-      </label>
-      <div class="presets" id="subject-chips"></div>
+      <div class="field subject-field" role="group" aria-labelledby="subject-legend">
+        <div class="subject-head"><span id="subject-legend">What did you study?</span><button type="button" class="link-btn" id="subject-edit">Edit</button></div>
+        <div id="subject-picker"></div>
+      </div>
       <fieldset class="field">
         <legend>How focused were you?</legend>
         <div class="focus-meter" id="focus-meter">

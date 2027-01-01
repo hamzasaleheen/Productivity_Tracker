@@ -89,7 +89,7 @@ function setPomodoroPreset(t, p) {
 const setPomodoroLength = (t, min) => setPomodoroPreset(t, { workMs: min * 60_000, restMs: 0, reps: 1 });
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2027.01.04';
+const APP_VERSION = '2027.01.05';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -101,7 +101,8 @@ function emptyState() {
   // commitments: per-day committed study time in ms, same keys.
   // sessions: finished timer runs with an optional focus rating (1-3) and place.
   // distractions: per-day count of "Got distracted" taps.
-  return { stopwatches: [], timers: [], log: {}, commitments: {}, promptedDay: '', sessions: [], distractions: {} };
+  // categories: what you study, as folders: [{ id, name, subs: [{ id, name }] }].
+  return { stopwatches: [], timers: [], log: {}, commitments: {}, promptedDay: '', sessions: [], distractions: {}, categories: [] };
 }
 
 function normalize(raw) {
@@ -185,7 +186,18 @@ function normalize(raw) {
       focusScale: 10,
       place: String(x.place ?? '').trim().slice(0, 40),
       subject: String(x.subject ?? '').trim().slice(0, 60),
+      ...(typeof x.catId === 'string' && x.catId ? { catId: x.catId } : {}),
+      ...(typeof x.subId === 'string' && x.subId ? { subId: x.subId } : {}),
       editedAt: Number(x.editedAt) || 0,
+    }));
+  const catName = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
+  s.categories = (Array.isArray(raw.categories) ? raw.categories : [])
+    .filter((c) => c && typeof c.id === 'string' && catName(c.name))
+    .map((c) => ({
+      id: c.id, name: catName(c.name), updatedAt: Number(c.updatedAt) || 0,
+      subs: (Array.isArray(c.subs) ? c.subs : [])
+        .filter((x) => x && typeof x.id === 'string' && catName(x.name))
+        .map((x) => ({ id: x.id, name: catName(x.name), updatedAt: Number(x.updatedAt) || 0 })),
     }));
   for (const [k, v] of Object.entries(raw.distractions && typeof raw.distractions === 'object' ? raw.distractions : {})) {
     const n = Math.max(0, Math.floor(Number(v) || 0));
@@ -1066,12 +1078,22 @@ const avgFocus = (list) => {
 };
 const fmtFocus = (v) => (v == null ? '—' : `${v.toFixed(1)} / 10 ${focusLevel(v)[1]}`);
 
+/** "Category › Subcategory" for a session, using today's names (falls back to the name saved with it). */
+function subjectLabel(x) {
+  const c = x.catId && state.categories.find((v) => v.id === x.catId);
+  if (!c) return x.subject || '';
+  const sub = x.subId && c.subs.find((v) => v.id === x.subId);
+  return sub ? `${c.name} › ${sub.name}` : c.name;
+}
+
 function placeStats(field = 'place', list = state.sessions) {
   const map = new Map();
+  const get = field === 'subject' ? subjectLabel : (x) => x[field];
   for (const x of list) {
-    if (!x[field]) continue;
-    const key = x[field].toLowerCase();
-    const cur = map.get(key) || { name: x[field], list: [] };
+    const v = get(x);
+    if (!v) continue;
+    const key = v.toLowerCase();
+    const cur = map.get(key) || { name: v, list: [] };
     cur.list.push(x);
     map.set(key, cur);
   }
@@ -1081,6 +1103,40 @@ function placeStats(field = 'place', list = state.sessions) {
     work: p.list.reduce((a, x) => a + x.workMs, 0),
     focus: avgFocus(p.list),
   }));
+}
+
+/** Subjects as a folder tree: each category's total, then its subcategories under it. */
+function subjectTreeRows(list = state.sessions) {
+  const stat = (xs) => ({ sessions: xs.length, work: xs.reduce((a, x) => a + x.workMs, 0), focus: avgFocus(xs) });
+  const groups = new Map(); // key -> { name, folder, list, subs: Map }
+  for (const x of list) {
+    const c = x.catId && state.categories.find((v) => v.id === x.catId);
+    const name = c ? c.name : x.subject;
+    if (!name) continue;
+    const key = c ? `id:${c.id}` : `t:${name.toLowerCase()}`;
+    const g = groups.get(key) || { name, folder: !!c, list: [], subs: new Map() };
+    g.list.push(x);
+    const sub = c && x.subId && c.subs.find((v) => v.id === x.subId);
+    if (sub) {
+      const sg = g.subs.get(sub.id) || { name: sub.name, list: [] };
+      sg.list.push(x);
+      g.subs.set(sub.id, sg);
+    }
+    groups.set(key, g);
+  }
+  const rows = [];
+  for (const g of [...groups.values()].map((g) => ({ ...g, ...stat(g.list) })).sort((a, b) => b.work - a.work)) {
+    rows.push([el('span', { class: 'tree-cat', text: `${g.folder ? '📁 ' : ''}${g.name}` }), `${g.sessions}`, fmtHM(g.work), fmtFocus(g.focus)]);
+    const subs = [...g.subs.values()].map((sg) => ({ ...sg, ...stat(sg.list) })).sort((a, b) => b.work - a.work);
+    const loose = g.list.length - subs.reduce((a, sg) => a + sg.sessions, 0);
+    for (const sg of subs) rows.push([el('span', { class: 'tree-sub', text: sg.name }), `${sg.sessions}`, fmtHM(sg.work), fmtFocus(sg.focus)]);
+    if (subs.length && loose) {
+      const xs = g.list.filter((x) => !x.subId || !g.subs.has(x.subId));
+      const st = stat(xs);
+      rows.push([el('span', { class: 'tree-sub muted', text: 'No subcategory' }), `${st.sessions}`, fmtHM(st.work), fmtFocus(st.focus)]);
+    }
+  }
+  return rows;
 }
 
 function renderFocusStats() {
@@ -1103,10 +1159,7 @@ function renderFocusStats() {
         ].filter(Boolean)
       : [el('p', { class: 'empty-note', text: 'When a timer finishes you\'ll be asked what you studied, how focused you were and where you studied. Your answers show up here.' })])
   );
-  $('#subject-table').replaceChildren(...table(
-    ['Subject', 'Sessions', 'Work time', 'Avg focus'],
-    subjects.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])
-  ));
+  $('#subject-table').replaceChildren(...table(['What you studied', 'Sessions', 'Work time', 'Avg focus'], subjectTreeRows()));
   $('#place-table').replaceChildren(...table(
     ['Place', 'Sessions', 'Work time', 'Avg focus'],
     places.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])
@@ -1116,7 +1169,7 @@ function renderFocusStats() {
     [...sessions].sort((a, b) => b.end - a.end).slice(0, 200).map((x) => [
       `${fmtDay(dayKey(x.end))}, ${fmtTimeOfDay(x.end)}`,
       x.timerName,
-      x.subject || '—',
+      subjectLabel(x) || '—',
       fmtHM(x.workMs),
       x.focus ? focusPill(x.focus) : '—',
       x.place || '—',
@@ -1221,11 +1274,11 @@ function renderPeriod() {
   const statTable = (title, head, rows) => rows.length
     ? el('div', {}, el('h4', { text: title }), el('div', { class: 'table-wrap' }, el('table', {}, ...table(head, rows))))
     : null;
-  blocks.push(statTable('Subjects', ['Subject', 'Sessions', 'Work time', 'Avg focus'], subjects.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])));
+  blocks.push(statTable('What you studied', ['Category', 'Sessions', 'Work time', 'Avg focus'], subjectTreeRows(sessions)));
   blocks.push(statTable('Study places', ['Place', 'Sessions', 'Work time', 'Avg focus'], places.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])));
   blocks.push(statTable('Sessions', ['Finished', 'Timer', 'Subject', 'Work', 'Focus', 'Place'], sessions.map((x) => [
     kind === 'day' ? fmtTimeOfDay(x.end) : `${fmtDay(dayKey(x.end))}, ${fmtTimeOfDay(x.end)}`,
-    x.timerName, x.subject || '—', fmtHM(x.workMs), x.focus ? focusPill(x.focus) : '—', x.place || '—',
+    x.timerName, subjectLabel(x) || '—', fmtHM(x.workMs), x.focus ? focusPill(x.focus) : '—', x.place || '—',
   ])));
   if (!work && !sessions.length) blocks.push(el('p', { class: 'empty-note', text: 'No study time logged in this period.' }));
   $('#period-body').replaceChildren(...blocks.filter(Boolean));
@@ -2213,6 +2266,131 @@ function paintFocus() {
 }
 focusSlider.addEventListener('input', paintFocus);
 
+// ---- "What did you study?" picker: categories (folders) and their subcategories.
+const pick = { catId: null, subId: null, editing: false, adding: null, renaming: null };
+
+const findCat = (id) => state.categories.find((c) => c.id === id);
+function touchCats() { commit(); } // saves, syncs and refreshes the dashboard
+
+function addCategory(name) {
+  const c = { id: uid(), name, updatedAt: Date.now(), subs: [] };
+  state.categories.push(c);
+  touchCats();
+  return c;
+}
+function addSub(cat, name) {
+  const x = { id: uid(), name, updatedAt: Date.now() };
+  cat.subs.push(x);
+  cat.updatedAt = cat.updatedAt || Date.now();
+  touchCats();
+  return x;
+}
+function renameItem(item, name) { item.name = name; item.updatedAt = Date.now(); touchCats(); }
+function deleteCategory(c) {
+  state.categories = state.categories.filter((v) => v !== c);
+  state.deleted[c.id] = Date.now();
+  c.subs.forEach((x) => { state.deleted[x.id] = Date.now(); });
+  touchCats();
+}
+function deleteSub(c, x) {
+  c.subs = c.subs.filter((v) => v !== x);
+  state.deleted[x.id] = Date.now();
+  touchCats();
+}
+
+/** The last few category › subcategory picks, for one-click reuse. */
+function recentPicks() {
+  const seen = new Set(), out = [];
+  for (const x of [...state.sessions].sort((a, b) => b.end - a.end)) {
+    const c = x.catId && findCat(x.catId);
+    if (!c) continue;
+    const sub = x.subId ? c.subs.find((v) => v.id === x.subId) : null;
+    if (x.subId && !sub) continue;
+    const key = `${c.id}/${sub?.id || ''}`;
+    if (seen.has(key) || (reviewing && x.id === reviewing.id)) continue;
+    seen.add(key);
+    out.push({ c, sub });
+    if (out.length === 3) break;
+  }
+  return out;
+}
+
+function renderSubjectPicker() {
+  const box = $('#subject-picker');
+  const cat = pick.catId && findCat(pick.catId);
+  if (!cat) { pick.catId = null; pick.subId = null; }
+  if (cat && pick.subId && !cat.subs.some((v) => v.id === pick.subId)) pick.subId = null;
+  $('#subject-edit').textContent = pick.editing ? 'Done' : 'Edit';
+  $('#subject-edit').hidden = !state.categories.length;
+
+  // An inline text box for adding or renaming.
+  const nameBox = (placeholder, initial, onSave) => {
+    const input = el('input', { type: 'text', maxlength: '40', placeholder, value: initial || '', 'aria-label': placeholder });
+    const save = () => {
+      const name = input.value.trim().replace(/\s+/g, ' ');
+      if (!name) { input.focus(); return; }
+      onSave(name);
+      pick.adding = null; pick.renaming = null;
+      renderSubjectPicker();
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); save(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); pick.adding = null; pick.renaming = null; renderSubjectPicker(); }
+    });
+    setTimeout(() => input.focus(), 0);
+    return el('span', { class: 'pick-input' }, input,
+      el('button', { type: 'button', class: 'btn primary', text: initial ? 'Save' : 'Add', onclick: save }),
+      el('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: () => { pick.adding = null; pick.renaming = null; renderSubjectPicker(); } }));
+  };
+
+  const chip = (item, { active, icon, onPick, onDelete, deleteMsg }) => {
+    if (pick.renaming === item.id) return nameBox('New name', item.name, (name) => renameItem(item, name));
+    if (pick.editing) {
+      return el('span', { class: 'pick-chip editing' },
+        el('button', { type: 'button', class: 'btn', title: 'Rename', text: `${icon}${item.name} ✎`, onclick: () => { pick.renaming = item.id; pick.adding = null; renderSubjectPicker(); } }),
+        el('button', { type: 'button', class: 'pick-x', 'aria-label': `Delete ${item.name}`, title: 'Delete', text: '×', onclick: () => { if (confirm(deleteMsg)) { onDelete(); renderSubjectPicker(); } } }));
+    }
+    return el('button', { type: 'button', class: `btn pick-chip${active ? ' active' : ''}`, 'aria-pressed': String(!!active), text: `${icon}${item.name}`, onclick: onPick });
+  };
+
+  const recents = pick.editing ? [] : recentPicks();
+  const trail = cat ? `${cat.name}${pick.subId ? ` › ${cat.subs.find((v) => v.id === pick.subId).name}` : ''}` : '';
+
+  fillKids(box,
+    recents.length ? el('div', { class: 'pick-recent' }, el('span', { class: 'pick-label', text: 'Recent' }),
+      recents.map(({ c, sub }) => el('button', {
+        type: 'button', class: `btn pick-recent-btn${pick.catId === c.id && (pick.subId || null) === (sub?.id || null) ? ' active' : ''}`,
+        text: sub ? `${c.name} › ${sub.name}` : c.name,
+        onclick: () => { pick.catId = c.id; pick.subId = sub?.id || null; renderSubjectPicker(); },
+      }))) : null,
+    el('div', { class: 'pick-row', role: 'group', 'aria-label': 'Category' },
+      state.categories.map((c) => chip(c, {
+        active: c.id === pick.catId, icon: '📁 ',
+        onPick: () => { if (pick.catId === c.id) { pick.catId = null; pick.subId = null; } else { pick.catId = c.id; pick.subId = null; } pick.adding = null; renderSubjectPicker(); },
+        onDelete: () => deleteCategory(c),
+        deleteMsg: `Delete the "${c.name}" category and its ${c.subs.length} subcategor${c.subs.length === 1 ? 'y' : 'ies'}? Past sessions keep their time under the old name.`,
+      })),
+      pick.adding === 'cat'
+        ? nameBox('New category, e.g. Data science', '', (name) => { const c = addCategory(name); pick.catId = c.id; pick.subId = null; })
+        : el('button', { type: 'button', class: 'btn ghost pick-add', text: state.categories.length ? '+ Category' : '+ Add your first category', onclick: () => { pick.adding = 'cat'; pick.renaming = null; renderSubjectPicker(); } })),
+    cat ? el('div', { class: 'pick-subs', role: 'group', 'aria-label': `${cat.name} subcategories` },
+      el('span', { class: 'pick-label', text: `Inside 📁 ${cat.name}` }),
+      el('div', { class: 'pick-row' },
+        cat.subs.map((x) => chip(x, {
+          active: x.id === pick.subId, icon: '',
+          onPick: () => { pick.subId = pick.subId === x.id ? null : x.id; renderSubjectPicker(); },
+          onDelete: () => deleteSub(cat, x),
+          deleteMsg: `Delete the "${x.name}" subcategory? Past sessions keep their time under the old name.`,
+        })),
+        pick.adding === 'sub'
+          ? nameBox(`New in ${cat.name}, e.g. Pandas`, '', (name) => { const x = addSub(cat, name); pick.subId = x.id; })
+          : el('button', { type: 'button', class: 'btn ghost pick-add', text: '+ Subcategory', onclick: () => { pick.adding = 'sub'; pick.renaming = null; renderSubjectPicker(); } }))) : null,
+    el('p', { class: 'pick-trail', text: trail ? `Logging to: ${trail}` : (state.categories.length ? 'Pick a category, then a subcategory (optional).' : 'Make categories like Reading or Data science, then subcategories inside each.') })
+  );
+}
+
+$('#subject-edit').addEventListener('click', () => { pick.editing = !pick.editing; pick.adding = null; pick.renaming = null; renderSubjectPicker(); });
+
 function showNextReview() {
   if (reviewing || !reviewQueue.length || document.querySelector('dialog[open]')) return;
   reviewing = reviewQueue.shift();
@@ -2235,7 +2413,8 @@ function showNextReview() {
       el('button', { type: 'button', class: 'btn', text: p.name, onclick: () => { reviewForm.elements[field].value = p.name; } })
     ));
   };
-  suggest('subject', '#subject-chips');
+  Object.assign(pick, { catId: reviewing.catId || null, subId: reviewing.subId || null, editing: false, adding: null, renaming: null });
+  renderSubjectPicker();
   suggest('place', '#place-chips');
   if ($('#focus-mode').hidden === false) exitFocusMode();
   reviewDialog.showModal();
@@ -2249,7 +2428,10 @@ reviewForm.addEventListener('submit', (e) => {
     x.focus = f >= 1 && f <= 10 ? Math.round(f) : null;
     x.focusScale = 10;
     x.place = reviewForm.elements.place.value.trim().slice(0, 40);
-    x.subject = reviewForm.elements.subject.value.trim().slice(0, 60);
+    const c = pick.catId && findCat(pick.catId);
+    const sub = c && pick.subId ? c.subs.find((v) => v.id === pick.subId) : null;
+    if (c) { x.catId = c.id; x.subject = (sub ? `${c.name} › ${sub.name}` : c.name).slice(0, 60); } else { delete x.catId; x.subject = ''; }
+    if (sub) x.subId = sub.id; else delete x.subId;
     x.editedAt = Date.now();
   }
   reviewDialog.close();
@@ -2974,6 +3156,18 @@ function mergeStates(a, b) {
     if (!x || !y) return { ...(x || y) };
     return { ...((y.updatedAt || 0) > (x.updatedAt || 0) ? y : x) };
   });
+  // Study categories and their subcategories: union, newest name of each, deletions carried over.
+  const mergeById = (xs, ys, inner) => {
+    const yMap = new Map(ys.map((y) => [y.id, y]));
+    const ids = [...xs.map((x) => x.id), ...ys.map((y) => y.id).filter((id) => !xs.some((x) => x.id === id))];
+    return ids.filter((id) => !m.deleted[id]).map((id) => {
+      const x = xs.find((v) => v.id === id), y = yMap.get(id);
+      if (!x || !y) return inner ? { ...(x || y), subs: (x || y).subs.filter((v) => !m.deleted[v.id]) } : { ...(x || y) };
+      const named = (y.updatedAt || 0) > (x.updatedAt || 0) ? y : x;
+      return inner ? { ...named, subs: mergeById(x.subs, y.subs, false) } : { ...named };
+    });
+  };
+  m.categories = mergeById(a.categories || [], b.categories || [], true);
   m.modifiedAt = Math.max(a.modifiedAt || 0, b.modifiedAt || 0);
   return normalize(m); // re-checks links and the built-in timers
 }
