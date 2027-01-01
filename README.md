@@ -107,6 +107,11 @@ A clock app where **timers feed stopwatches that never reset on their own**.
   right there with **+ Category** / **+ Subcategory**; **Edit** renames or
   deletes them. Your last few picks appear under *Recent* for one click. The
   dashboard shows each category's total with its subcategories under it.
+- **Edit past sessions:** on the dashboard's Sessions list, tap **Edit** (or
+  **Add details** on a session whose check-in you skipped) to change what you
+  studied, focus, place, date, finish time or length, or to delete it.
+  **+ Add a past session** logs study you forgot to time. Changes to time
+  update that day's lock-in totals.
 - **Export backup / Import backup** at the bottom saves your data to a JSON
   file and loads it back.
 

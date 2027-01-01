@@ -113,6 +113,7 @@
       <div class="tiles" id="focus-stats"></div>
       <div class="table-wrap" data-scroll="subjects"><table id="subject-table"></table></div>
       <div class="table-wrap" data-scroll="places"><table id="place-table"></table></div>
+      <div class="sessions-head"><h4>Sessions</h4><button class="btn" id="add-session">+ Add a past session</button></div>
       <div class="table-wrap" data-scroll="sessions"><table id="session-table"></table></div>
     </div>
 
@@ -317,8 +318,17 @@
 
   <dialog id="review-dialog">
     <form method="dialog" id="review-form">
-      <h3>Session complete 🎉</h3>
+      <h3 id="review-title">Session complete 🎉</h3>
       <p class="sub" id="review-summary"></p>
+      <fieldset class="field session-when" id="session-when" hidden>
+        <legend>When and how long</legend>
+        <div class="when-grid">
+          <label><span>Date</span><input type="date" name="sdate"></label>
+          <label><span>Finished at</span><input type="time" name="stime"></label>
+          <label><span>Work time</span><span class="when-hm"><input type="number" name="sh" min="0" max="23" inputmode="numeric" aria-label="Hours"><small>h</small><input type="number" name="sm" min="0" max="59" inputmode="numeric" aria-label="Minutes"><small>m</small></span></label>
+        </div>
+        <p class="hint">Changing these also updates that day's lock-in totals.</p>
+      </fieldset>
       <div class="field subject-field" role="group" aria-labelledby="subject-legend">
         <div class="subject-head"><span id="subject-legend">What did you study?</span><button type="button" class="link-btn" id="subject-edit">Edit</button></div>
         <div id="subject-picker"></div>
@@ -341,6 +351,7 @@
       </label>
       <div class="presets" id="place-chips"></div>
       <div class="dialog-actions">
+        <button type="button" class="btn danger review-delete" id="review-delete" hidden>Delete</button>
         <button type="button" class="btn" data-close>Skip</button>
         <button type="submit" class="btn primary">Save</button>
       </div>

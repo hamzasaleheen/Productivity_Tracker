@@ -89,7 +89,7 @@ function setPomodoroPreset(t, p) {
 const setPomodoroLength = (t, min) => setPomodoroPreset(t, { workMs: min * 60_000, restMs: 0, reps: 1 });
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2027.01.05';
+const APP_VERSION = '2027.01.06';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -164,8 +164,9 @@ function normalize(raw) {
   const isDay = (k) => /^\d{4}-\d{2}-\d{2}$/.test(k);
   for (const [k, d] of Object.entries(raw.log && typeof raw.log === 'object' ? raw.log : {})) {
     const workMs = Math.max(0, Number(d?.workMs) || 0);
-    if (!isDay(k) || !workMs) continue;
-    s.log[k] = { workMs, firstStart: Number(d.firstStart) || null, lastEnd: Number(d.lastEnd) || null };
+    const setAt = Number(d?.setAt) || 0; // when a session edit last changed this day by hand
+    if (!isDay(k) || (!workMs && !setAt)) continue;
+    s.log[k] = { workMs, firstStart: Number(d.firstStart) || null, lastEnd: Number(d.lastEnd) || null, ...(setAt ? { setAt } : {}) };
   }
   for (const [k, v] of Object.entries(raw.commitments && typeof raw.commitments === 'object' ? raw.commitments : {})) {
     const ms = Math.max(0, Number(v) || 0);
@@ -1139,6 +1140,18 @@ function subjectTreeRows(list = state.sessions) {
   return rows;
 }
 
+/** "Edit" for a logged session; "Add details" when its check-in was skipped. */
+function sessionEditBtn(x) {
+  const missing = !subjectLabel(x) && !x.focus && !x.place;
+  return el('button', {
+    class: `btn session-edit${missing ? ' missing' : ''}`, text: missing ? 'Add details' : 'Edit',
+    'aria-label': `${missing ? 'Add details to' : 'Edit'} the session finished ${fmtDay(dayKey(x.end))} at ${fmtTimeOfDay(x.end)}`,
+    onclick: () => openSessionEditor(state.sessions.find((v) => v.id === x.id)),
+  });
+}
+
+$('#add-session').addEventListener('click', () => openSessionEditor());
+
 function renderFocusStats() {
   const sessions = state.sessions;
   const places = placeStats().sort((a, b) => b.work - a.work);
@@ -1165,7 +1178,7 @@ function renderFocusStats() {
     places.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])
   ));
   $('#session-table').replaceChildren(...table(
-    ['Finished', 'Timer', 'Subject', 'Work', 'Focus', 'Place'],
+    ['Finished', 'Timer', 'Subject', 'Work', 'Focus', 'Place', ''],
     [...sessions].sort((a, b) => b.end - a.end).slice(0, 200).map((x) => [
       `${fmtDay(dayKey(x.end))}, ${fmtTimeOfDay(x.end)}`,
       x.timerName,
@@ -1173,6 +1186,7 @@ function renderFocusStats() {
       fmtHM(x.workMs),
       x.focus ? focusPill(x.focus) : '—',
       x.place || '—',
+      sessionEditBtn(x),
     ])
   ));
 }
@@ -1276,9 +1290,9 @@ function renderPeriod() {
     : null;
   blocks.push(statTable('What you studied', ['Category', 'Sessions', 'Work time', 'Avg focus'], subjectTreeRows(sessions)));
   blocks.push(statTable('Study places', ['Place', 'Sessions', 'Work time', 'Avg focus'], places.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])));
-  blocks.push(statTable('Sessions', ['Finished', 'Timer', 'Subject', 'Work', 'Focus', 'Place'], sessions.map((x) => [
+  blocks.push(statTable('Sessions', ['Finished', 'Timer', 'Subject', 'Work', 'Focus', 'Place', ''], sessions.map((x) => [
     kind === 'day' ? fmtTimeOfDay(x.end) : `${fmtDay(dayKey(x.end))}, ${fmtTimeOfDay(x.end)}`,
-    x.timerName, subjectLabel(x) || '—', fmtHM(x.workMs), x.focus ? focusPill(x.focus) : '—', x.place || '—',
+    x.timerName, subjectLabel(x) || '—', fmtHM(x.workMs), x.focus ? focusPill(x.focus) : '—', x.place || '—', sessionEditBtn(x),
   ])));
   if (!work && !sessions.length) blocks.push(el('p', { class: 'empty-note', text: 'No study time logged in this period.' }));
   $('#period-body').replaceChildren(...blocks.filter(Boolean));
@@ -2391,15 +2405,51 @@ function renderSubjectPicker() {
 
 $('#subject-edit').addEventListener('click', () => { pick.editing = !pick.editing; pick.adding = null; pick.renaming = null; renderSubjectPicker(); });
 
+let reviewMode = 'new'; // 'new' (just finished) | 'edit' (a past session) | 'add' (logged by hand)
+
 function showNextReview() {
   if (reviewing || !reviewQueue.length || document.querySelector('dialog[open]')) return;
   reviewing = reviewQueue.shift();
+  fillReview('new');
+}
+
+/** Edit a past session, or add one you forgot to time (pass nothing). */
+function openSessionEditor(x = null) {
+  if (reviewDialog.open) return;
+  if (x) reviewing = x;
+  else {
+    const end = Math.floor(Date.now() / 60_000) * 60_000;
+    reviewing = { id: uid(), timerName: 'Added by hand', end, workMs: 30 * 60_000, focus: null, focusScale: 10, place: '', subject: '' };
+  }
+  fillReview(x ? 'edit' : 'add');
+}
+
+function fillReview(mode) {
+  reviewMode = mode;
   reviewForm.reset();
-  // Start from your most recent rating, or the middle.
-  const lastRated = [...state.sessions].sort((a, b) => b.end - a.end).find((x) => x.focus && x.id !== reviewing.id);
-  focusSlider.value = lastRated ? lastRated.focus : 5;
+  const x = reviewing;
+  const past = mode !== 'new';
+  $('#review-title').textContent = { new: 'Session complete 🎉', edit: 'Edit session', add: 'Add a past session' }[mode];
+  $('#session-when').hidden = !past;
+  $('#review-delete').hidden = mode !== 'edit';
+  reviewDialog.querySelector('[data-close]').textContent = past ? 'Cancel' : 'Skip';
+  if (past) {
+    const d = new Date(x.end);
+    reviewForm.elements.sdate.value = dayKey(x.end);
+    reviewForm.elements.sdate.max = dayKey(Date.now());
+    reviewForm.elements.stime.value = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    const mins = Math.round(x.workMs / 60_000);
+    reviewForm.elements.sh.value = Math.floor(mins / 60);
+    reviewForm.elements.sm.value = mins % 60;
+    reviewForm.elements.place.value = x.place || '';
+  }
+  // Your rating for this session, else your most recent one, else the middle.
+  const lastRated = [...state.sessions].sort((a, b) => b.end - a.end).find((v) => v.focus && v.id !== x.id);
+  focusSlider.value = x.focus || (lastRated ? lastRated.focus : 5);
   paintFocus();
-  $('#review-summary').textContent = `${reviewing.timerName} · ${fmtHM(reviewing.workMs)} of work, finished at ${fmtTimeOfDay(reviewing.end)}`;
+  $('#review-summary').textContent = mode === 'add'
+    ? 'Forgot to run a timer? Log it here.'
+    : `${x.timerName} · ${fmtHM(x.workMs)} of work, finished ${mode === 'edit' ? `${fmtDay(dayKey(x.end))} at` : 'at'} ${fmtTimeOfDay(x.end)}`;
   // Suggest the subjects and places used most, most recent first on ties.
   const suggest = (field, chipsId) => {
     const counts = new Map();
@@ -2420,9 +2470,59 @@ function showNextReview() {
   reviewDialog.showModal();
 }
 
+/** Move a session's work time between days in the log (for edits, additions and deletions). */
+function adjustDay(k, deltaMs, { start, end } = {}) {
+  const d = state.log[k] || { workMs: 0, firstStart: null, lastEnd: null };
+  d.workMs = Math.max(0, Math.min(86_400_000, d.workMs + deltaMs));
+  if (start && deltaMs > 0) d.firstStart = d.firstStart ? Math.min(d.firstStart, start) : start;
+  if (end && deltaMs > 0) d.lastEnd = Math.max(d.lastEnd || 0, end);
+  d.setAt = Date.now();
+  state.log[k] = d;
+}
+
+/** Read the "When and how long" fields. Returns { end, workMs } or null (after showing why). */
+function readWhen() {
+  const f = reviewForm.elements;
+  const bad = (input, msg) => { input.setCustomValidity(msg); input.reportValidity(); input.setCustomValidity(''); return null; };
+  if (!f.sdate.value) return bad(f.sdate, 'Pick a date');
+  if (!f.stime.value) return bad(f.stime, 'Pick a time');
+  const [y, mo, da] = f.sdate.value.split('-').map(Number);
+  const [hh, mi] = f.stime.value.split(':').map(Number);
+  const end = new Date(y, mo - 1, da, hh, mi).getTime();
+  if (end > Date.now() + 60_000) return bad(f.stime, "That's in the future");
+  const workMs = ((Number(f.sh.value) || 0) * 60 + (Number(f.sm.value) || 0)) * 60_000;
+  if (workMs < 60_000) return bad(f.sm, 'Work time must be at least 1 minute');
+  if (workMs > 24 * 3_600_000) return bad(f.sh, 'At most 24 hours');
+  return { end, workMs };
+}
+
+$('#review-delete').addEventListener('click', () => {
+  const x = reviewing && state.sessions.find((v) => v.id === reviewing.id);
+  if (!x || !confirm(`Delete this session (${fmtHM(x.workMs)} on ${fmtDay(dayKey(x.end))})? Its time comes off that day's lock-in totals.`)) return;
+  adjustDay(dayKey(x.end), -x.workMs);
+  state.sessions = state.sessions.filter((v) => v !== x);
+  state.deleted[x.id] = Date.now();
+  reviewDialog.close();
+  commit();
+  toast('Session deleted', { ms: 2500 });
+});
+
 reviewForm.addEventListener('submit', (e) => {
   e.preventDefault();
+  let when = null;
+  if (reviewMode !== 'new') {
+    when = readWhen();
+    if (!when) return;
+  }
+  if (reviewMode === 'add') state.sessions.push(reviewing);
   const x = reviewing && state.sessions.find((s_) => s_.id === reviewing.id);
+  if (x && when && (when.end !== x.end || when.workMs !== x.workMs || reviewMode === 'add')) {
+    if (reviewMode !== 'add') adjustDay(dayKey(x.end), -x.workMs);
+    adjustDay(dayKey(when.end), when.workMs, { start: when.end - when.workMs, end: when.end });
+    x.end = when.end;
+    x.workMs = when.workMs;
+    state.sessions.sort((a, b) => a.end - b.end);
+  }
   if (x) {
     const f = Number(reviewForm.elements.focus.value);
     x.focus = f >= 1 && f <= 10 ? Math.round(f) : null;
@@ -2434,8 +2534,11 @@ reviewForm.addEventListener('submit', (e) => {
     if (sub) x.subId = sub.id; else delete x.subId;
     x.editedAt = Date.now();
   }
+  const mode = reviewMode;
   reviewDialog.close();
   commit();
+  if (mode === 'add') toast('Session added', { ms: 2500 });
+  else if (mode === 'edit') toast('Session updated', { ms: 2500 });
 });
 
 reviewDialog.querySelector('[data-close]').addEventListener('click', () => reviewDialog.close());
@@ -3121,7 +3224,10 @@ function mergeStates(a, b) {
     const x = ha.log[k], y = hb.log[k];
     if (!x || !y) { m.log[k] = { ...(x || y) }; continue; }
     const starts = [x.firstStart, y.firstStart].filter(Boolean);
-    m.log[k] = { workMs: Math.max(x.workMs, y.workMs), firstStart: starts.length ? Math.min(...starts) : null, lastEnd: Math.max(x.lastEnd || 0, y.lastEnd || 0) || null };
+    // A day edited by hand takes the most recent edit's total; otherwise the larger one.
+    const xs = x.setAt || 0, ys = y.setAt || 0;
+    const workMs = xs === ys ? Math.max(x.workMs, y.workMs) : (xs > ys ? x : y).workMs;
+    m.log[k] = { workMs, firstStart: starts.length ? Math.min(...starts) : null, lastEnd: Math.max(x.lastEnd || 0, y.lastEnd || 0) || null, ...(Math.max(xs, ys) ? { setAt: Math.max(xs, ys) } : {}) };
   }
   m.distractions = {};
   for (const k of new Set([...Object.keys(ha.distractions), ...Object.keys(hb.distractions)])) m.distractions[k] = Math.max(ha.distractions[k] || 0, hb.distractions[k] || 0);
@@ -3130,6 +3236,7 @@ function mergeStates(a, b) {
   const filled = (s) => (s.focus ? 1 : 0) + (s.subject ? 1 : 0) + (s.place ? 1 : 0);
   const sessions = new Map();
   for (const s of [...ha.sessions, ...hb.sessions]) {
+    if (m.deleted[s.id]) continue;
     const cur = sessions.get(s.id);
     // The latest check-in answer wins; otherwise the more complete one.
     if (!cur || s.editedAt > cur.editedAt || (s.editedAt === cur.editedAt && filled(s) > filled(cur))) sessions.set(s.id, s);
