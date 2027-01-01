@@ -91,7 +91,7 @@ function setPomodoroPreset(t, p) {
 const setPomodoroLength = (t, min) => setPomodoroPreset(t, { workMs: min * 60_000, restMs: 0, reps: 1 });
 const MAX_SOUND_BYTES = 15 * 1024 * 1024;
 const DEFAULT_RINGTONE = 'builtin:beeps';
-const APP_VERSION = '2027.01.08';
+const APP_VERSION = '2027.01.09';
 
 // ---------------------------------------------------------------------------
 // State & persistence
@@ -1094,6 +1094,13 @@ function resolvePath(path) {
   return nodes;
 }
 
+/** Just the last part of what was studied ("GroupBy", not "Data science › … › GroupBy"), full path on hover. */
+function subjectEnd(x) {
+  const full = subjectLabel(x);
+  if (!full) return '—';
+  return el('span', { title: full, text: full.split(' › ').pop() });
+}
+
 /** "Category › Sub › …" for a session, using today's names (falls back to the name saved with it). */
 function subjectLabel(x) {
   const nodes = x.catPath && resolvePath(x.catPath);
@@ -1129,7 +1136,7 @@ function subjectTreeRows(list = state.sessions) {
     if (!chain.length) continue;
     let g = root;
     for (const c of chain) {
-      if (!g.kids.has(c.key)) g.kids.set(c.key, { name: c.name, folder: c.folder, kids: new Map(), list: [], direct: [] });
+      if (!g.kids.has(c.key)) g.kids.set(c.key, { key: c.key, name: c.name, folder: c.folder, kids: new Map(), list: [], direct: [] });
       g = g.kids.get(c.key);
       g.list.push(x);
     }
@@ -1151,13 +1158,10 @@ function subjectTreeRows(list = state.sessions) {
             onclick: () => { if (open) openFolders.delete(key); else openFolders.add(key); saveOpenFolders(); renderDashboard(); },
           }, el('span', { class: 'tree-caret', 'aria-hidden': 'true', text: '▸' }), label)
         : el('span', { class: `${cls} tree-leaf`, style: `--d:${depth}`, text: label });
-      rows.push([name, `${k.sessions}`, fmtHM(k.work), fmtFocus(k.focus)]);
+      // Totals sit on the top-level category only; opening it lists what was studied inside.
+      rows.push(depth ? [name, '', '', ''] : [name, `${k.sessions}`, fmtHM(k.work), fmtFocus(k.focus)]);
       if (!k.kids.size || !open) continue;
       walk(k, depth + 1, key);
-      if (k.direct.length) {
-        const st = stat(k.direct);
-        rows.push([el('span', { class: 'tree-sub tree-leaf muted', style: `--d:${depth + 1}`, text: 'No subcategory' }), `${st.sessions}`, fmtHM(st.work), fmtFocus(st.focus)]);
-      }
     }
   };
   walk(root, 0, '');
@@ -1212,7 +1216,7 @@ function renderFocusStats() {
     [...sessions].sort((a, b) => b.end - a.end).slice(0, 200).map((x) => [
       `${fmtDay(dayKey(x.end))}, ${fmtTimeOfDay(x.end)}`,
       x.timerName,
-      subjectLabel(x) || '—',
+      subjectEnd(x),
       fmtHM(x.workMs),
       x.focus ? focusPill(x.focus) : '—',
       x.place || '—',
@@ -1322,7 +1326,7 @@ function renderPeriod() {
   blocks.push(statTable('Study places', ['Place', 'Sessions', 'Work time', 'Avg focus'], places.map((p) => [p.name, `${p.sessions}`, fmtHM(p.work), fmtFocus(p.focus)])));
   blocks.push(statTable('Sessions', ['Finished', 'Timer', 'Subject', 'Work', 'Focus', 'Place', ''], sessions.map((x) => [
     kind === 'day' ? fmtTimeOfDay(x.end) : `${fmtDay(dayKey(x.end))}, ${fmtTimeOfDay(x.end)}`,
-    x.timerName, subjectLabel(x) || '—', fmtHM(x.workMs), x.focus ? focusPill(x.focus) : '—', x.place || '—', sessionEditBtn(x),
+    x.timerName, subjectEnd(x), fmtHM(x.workMs), x.focus ? focusPill(x.focus) : '—', x.place || '—', sessionEditBtn(x),
   ])));
   if (!work && !sessions.length) blocks.push(el('p', { class: 'empty-note', text: 'No study time logged in this period.' }));
   $('#period-body').replaceChildren(...blocks.filter(Boolean));
